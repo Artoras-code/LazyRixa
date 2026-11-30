@@ -22,6 +22,8 @@ qt_add_executable(lazyrixa-studio
     src/CoreClient.h
     src/RiceVaultClient.cpp
     src/RiceVaultClient.h
+    src/RiceFileClient.cpp
+    src/RiceFileClient.h
 )
 
 set_source_files_properties(

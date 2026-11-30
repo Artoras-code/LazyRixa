@@ -5,6 +5,7 @@
 
 #include "CoreClient.h"
 #include "RiceVaultClient.h"
+#include "RiceFileClient.h"
 
 int main(int argc, char *argv[])
 {
@@ -12,6 +13,7 @@ int main(int argc, char *argv[])
 
     CoreClient coreClient;
     RiceVaultClient riceVaultClient;
+    RiceFileClient riceFileClient;
 
     QQmlApplicationEngine engine;
 
@@ -23,6 +25,11 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(
         "riceVaultClient",
         &riceVaultClient
+    );
+
+    engine.rootContext()->setContextProperty(
+        "riceFileClient",
+        &riceFileClient
     );
 
     QObject::connect(
