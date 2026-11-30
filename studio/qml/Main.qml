@@ -28,6 +28,7 @@ Window {
 
     property bool systemInfoVisible: false
     property bool createRiceVisible: false
+    property bool createRiceImportMode: false
     property bool myRicesVisible: false
     property bool workspaceVisible: false
 
@@ -44,6 +45,24 @@ Window {
         }
 
         return ""
+    }
+
+    function revealWorkspace(riceId, riceName, ricePath) {
+        if (riceId.length === 0 || ricePath.length === 0) {
+            window.statusMessage = "ERROR / INVALID PROJECT"
+            return
+        }
+
+        window.workspaceRiceId = riceId
+        window.workspaceRiceName = riceName
+        window.workspaceRicePath = ricePath
+
+        window.statusMessage =
+            "RICE / " + riceName.toUpperCase() + " / LOADED"
+
+        window.createRiceVisible = false
+        window.myRicesVisible = false
+        window.workspaceVisible = true
     }
 
     onClosing: function(close) {
@@ -74,6 +93,13 @@ Window {
                 String(action).toUpperCase()
 
             if (selectedAction.includes("CREATE")) {
+                window.createRiceImportMode = false
+                window.createRiceVisible = true
+                return
+            }
+
+            if (selectedAction.includes("IMPORT")) {
+                window.createRiceImportMode = true
                 window.createRiceVisible = true
                 return
             }
@@ -109,15 +135,7 @@ Window {
                 return
             }
 
-            window.workspaceRiceId = projectId
-            window.workspaceRiceName = name
-            window.workspaceRicePath = path
-
-            window.statusMessage =
-                "RICE / " + name.toUpperCase() + " / LOADED"
-
-            window.myRicesVisible = false
-            window.workspaceVisible = true
+            window.revealWorkspace(projectId, name, path)
         }
     }
 
@@ -254,23 +272,35 @@ Window {
                 anchors.fill: parent
 
                 onClicked: {
-                    if (!coreClient.projectBusy)
+                    if (!createRiceDialog.locked)
                         window.createRiceVisible = false
                 }
             }
         }
 
         CreateRiceDialog {
+            id: createRiceDialog
+
             anchors.centerIn: parent
 
             width: Math.min(520, parent.width - 48)
-            height: 410
+            height: 430
 
             tokens: theme
             client: coreClient
+            fileClient: riceFileClient
+            importMode: window.createRiceImportMode
 
             onCloseRequested: {
                 window.createRiceVisible = false
+            }
+
+            onWorkspaceRequested: function(riceId, riceName, ricePath) {
+                window.revealWorkspace(
+                    riceId,
+                    riceName,
+                    ricePath
+                )
             }
         }
     }
@@ -309,6 +339,7 @@ Window {
 
             onNewRiceRequested: {
                 window.myRicesVisible = false
+                window.createRiceImportMode = false
                 window.createRiceVisible = true
             }
         }

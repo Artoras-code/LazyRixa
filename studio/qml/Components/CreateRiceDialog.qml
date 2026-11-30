@@ -7,18 +7,43 @@ Item {
 
     required property var tokens
     required property var client
+    required property var fileClient
 
+    property bool importMode: false
     property string feedback: ""
     property string createdPath: ""
+    property string createdName: ""
+    property string createdId: ""
+    property string stage: "idle"
     property bool finished: false
 
+    readonly property bool locked:
+        root.client.projectBusy ||
+        root.fileClient.busy ||
+        root.stage === "creating" ||
+        root.stage === "inventory" ||
+        root.stage === "importing"
+
     signal closeRequested()
+    signal workspaceRequested(string riceId, string riceName, string ricePath)
 
     implicitWidth: 520
-    implicitHeight: 410
+    implicitHeight: 430
 
-    function launchRiceForge() {
-        if (root.client.projectBusy || root.finished)
+    function resetForge() {
+        root.feedback = ""
+        root.createdPath = ""
+        root.createdName = ""
+        root.createdId = ""
+        root.stage = "idle"
+        root.finished = false
+
+        riceNameInput.text = ""
+        riceNameInput.forceActiveFocus()
+    }
+
+    function forgeNewRice() {
+        if (root.locked || root.finished || root.createdId.length > 0)
             return
 
         const name = riceNameInput.text.trim()
@@ -28,35 +53,145 @@ Item {
             return
         }
 
+        root.stage = "creating"
         root.feedback = "PROJECT / CREATING..."
-        root.createdPath = ""
-
         root.client.forgeRiceProject(name)
     }
 
-    onVisibleChanged: {
-        if (visible) {
-            root.feedback = ""
-            root.createdPath = ""
-            root.finished = false
+    function beginConfigHarvest() {
+        if (root.fileClient.busy || root.createdId.length === 0)
+            return
 
-            riceNameInput.text = ""
-            riceNameInput.forceActiveFocus()
+        root.stage = "importing"
+        root.feedback = "IMPORT / COPYING CONFIG..."
+        root.fileClient.harvestConfig()
+    }
+
+    function enterForgedRice() {
+        if (root.locked || root.createdId.length === 0)
+            return
+
+        root.workspaceRequested(
+            root.createdId,
+            root.createdName,
+            root.createdPath
+        )
+    }
+
+    function activatePrimaryAction() {
+        if (root.locked)
+            return
+
+        if (root.importMode && root.createdId.length > 0) {
+            root.enterForgedRice()
+            return
         }
+
+        if (root.finished) {
+            root.closeRequested()
+            return
+        }
+
+        root.forgeNewRice()
+    }
+
+    onVisibleChanged: {
+        if (visible)
+            root.resetForge()
     }
 
     Connections {
         target: root.client
 
         function onRiceForged(name, path) {
-            root.feedback = "PROJECT / CREATED: " + name
+            if (!root.visible || root.stage !== "creating")
+                return
+
+            root.createdName = name
             root.createdPath = path
-            root.finished = true
+
+            if (!root.importMode) {
+                root.finished = true
+                root.stage = "done"
+                root.feedback = "PROJECT / CREATED: " + name
+                return
+            }
+
+            const segments = String(path)
+                .split("/")
+                .filter(function(segment) {
+                    return segment.length > 0
+                })
+
+            const id = segments.length > 0
+                ? segments[segments.length - 1]
+                : ""
+
+            if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {
+                root.stage = "failed"
+                root.feedback = "ERROR / INVALID PROJECT ID"
+                return
+            }
+
+            root.createdId = id
+            root.stage = "inventory"
+            root.feedback = "IMPORT / PREPARING PROJECT..."
+            root.fileClient.enterRice(id)
         }
 
         function onRiceForgeFailed(message) {
+            if (!root.visible || root.stage !== "creating")
+                return
+
+            root.stage = "idle"
             root.feedback = "ERROR / " + message
-            root.finished = false
+        }
+    }
+
+    Connections {
+        target: root.fileClient
+
+        function onBusyChanged() {
+            if (!root.visible ||
+                root.stage !== "inventory" ||
+                root.fileClient.busy) {
+                return
+            }
+
+            root.stage = "importing"
+
+            Qt.callLater(function() {
+                if (!root.visible || root.stage !== "importing")
+                    return
+
+                if (root.fileClient.status.startsWith("ERROR /")) {
+                    root.stage = "failed"
+                    root.feedback = root.fileClient.status
+                    return
+                }
+
+                root.beginConfigHarvest()
+            })
+        }
+
+        function onStatusChanged() {
+            if (!root.visible || root.stage !== "importing")
+                return
+
+            const current = root.fileClient.status
+
+            if (current.startsWith("ERROR /")) {
+                root.stage = "failed"
+                root.feedback = current
+                return
+            }
+
+            if (current.startsWith("IMPORT /") &&
+                current.endsWith(" COPIED")) {
+                root.stage = "done"
+                root.finished = true
+                root.feedback = "IMPORT / COMPLETED"
+            }
         }
     }
 
@@ -79,7 +214,7 @@ Item {
             height: 28
 
             tokens: root.tokens
-            label: "CREATE RICE"
+            label: root.importMode ? "IMPORT RICE" : "CREATE RICE"
             fontSize: 18
         }
 
@@ -93,11 +228,14 @@ Item {
             width: parent.width
             height: 20
 
-            text: "> FORGE A NEW RICE PROJECT"
+            text: root.importMode
+                ? "> IMPORT YOUR CURRENT HYPRLAND CONFIG"
+                : "> FORGE A NEW RICE PROJECT"
 
-            font.family: root.tokens.fontFamily
-            font.pixelSize: 13
             color: root.tokens.accent
+            font.family: root.tokens.fontFamily
+            font.pixelSize: 12
+            elide: Text.ElideRight
         }
 
         Rectangle {
@@ -118,9 +256,9 @@ Item {
                 text: "Nombre del rice..."
                 visible: riceNameInput.text.length === 0
 
+                color: root.tokens.secondary
                 font.family: root.tokens.fontFamily
                 font.pixelSize: 13
-                color: root.tokens.secondary
             }
 
             TextInput {
@@ -141,15 +279,14 @@ Item {
                 clip: true
                 focus: true
 
-                enabled: !root.client.projectBusy &&
-                         !root.finished
+                enabled: !root.locked &&
+                         !root.finished &&
+                         root.createdId.length === 0
 
-                Keys.onReturnPressed: {
-                    root.launchRiceForge()
-                }
+                Keys.onReturnPressed: root.activatePrimaryAction()
 
                 Keys.onEscapePressed: {
-                    if (!root.client.projectBusy)
+                    if (!root.locked)
                         root.closeRequested()
                 }
             }
@@ -157,9 +294,11 @@ Item {
 
         Text {
             width: parent.width
-            height: 36
+            height: 48
 
-            text: "El proyecto se guardará en los datos locales de LazyRixa. No modificaremos tu escritorio."
+            text: root.importMode
+                ? "Se creará una copia de hyprland.lua o hyprland.conf dentro del proyecto. Tu configuración activa permanecerá intacta."
+                : "El proyecto se guardará en los datos locales de LazyRixa. No modificaremos tu escritorio."
 
             wrapMode: Text.WordWrap
 
@@ -170,7 +309,7 @@ Item {
 
         Text {
             width: parent.width
-            height: 36
+            height: 44
 
             text: root.feedback.length > 0
                 ? root.feedback
@@ -198,7 +337,6 @@ Item {
             color: root.tokens.secondary
             font.family: root.tokens.fontFamily
             font.pixelSize: 11
-
             elide: Text.ElideMiddle
         }
 
@@ -212,20 +350,19 @@ Item {
 
                 tokens: root.tokens
 
-                label: root.finished
-                    ? "DONE"
-                    : root.client.projectBusy
-                        ? "CREATING..."
-                        : "CREATE"
+                label: root.locked
+                    ? "WORKING..."
+                    : root.importMode && root.createdId.length > 0
+                        ? "OPEN WORKSPACE"
+                        : root.finished
+                            ? "DONE"
+                            : root.importMode
+                                ? "CREATE & IMPORT"
+                                : "CREATE"
 
-                enabled: !root.client.projectBusy
+                enabled: !root.locked
 
-                onActivated: {
-                    if (root.finished)
-                        root.closeRequested()
-                    else
-                        root.launchRiceForge()
-                }
+                onActivated: root.activatePrimaryAction()
             }
 
             PixelButton {
@@ -235,11 +372,9 @@ Item {
                 tokens: root.tokens
                 label: "CANCEL / CLOSE"
 
-                enabled: !root.client.projectBusy
+                enabled: !root.locked
 
-                onActivated: {
-                    root.closeRequested()
-                }
+                onActivated: root.closeRequested()
             }
         }
     }
