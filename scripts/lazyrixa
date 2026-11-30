@@ -1,0 +1,154 @@
+
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+umask 077
+
+launcher_path="$(readlink -f -- "${BASH_SOURCE[0]}")"
+project_root="$(cd -- "$(dirname -- "$launcher_path")/.." && pwd)"
+
+core_bin="$project_root/core/target/release/lazyrixa-core"
+studio_bin="$project_root/studio/build-release/lazyrixa-studio"
+
+runtime_dir="${XDG_RUNTIME_DIR:-}"
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/lazyrixa"
+
+core_pid=""
+
+if [[ -z "$runtime_dir" || ! -d "$runtime_dir" ]]; then
+    printf 'LazyRixa: XDG_RUNTIME_DIR no está disponible.\n' >&2
+    exit 1
+fi
+
+if [[ ! -x "$core_bin" ]]; then
+    printf 'LazyRixa: no se encontró el ejecutable Release de Core.\n' >&2
+    exit 1
+fi
+
+if [[ ! -x "$studio_bin" ]]; then
+    printf 'LazyRixa: no se encontró el ejecutable Release de Studio.\n' >&2
+    exit 1
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+    printf 'LazyRixa: se requiere Python 3 para comprobar el IPC.\n' >&2
+    exit 1
+fi
+
+mkdir -p -- "$state_dir"
+chmod 700 -- "$state_dir"
+
+socket_path="$runtime_dir/lazyrixa/core.sock"
+core_log="$state_dir/core.log"
+
+probe_lazyrixa_core() {
+    python3 - "$socket_path" <<'PY'
+import json
+import socket
+import struct
+import sys
+
+path = sys.argv[1]
+
+request = {
+    "type": "request",
+    "protocol": 1,
+    "id": "launcher-probe",
+    "method": "core.hello",
+    "params": {}
+}
+
+def receive_exact(connection, size):
+    buffer = bytearray()
+
+    while len(buffer) < size:
+        chunk = connection.recv(size - len(buffer))
+
+        if not chunk:
+            raise ConnectionError("Connection closed")
+
+        buffer.extend(chunk)
+
+    return bytes(buffer)
+
+try:
+    payload = json.dumps(request).encode("utf-8")
+
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(0.5)
+        connection.connect(path)
+
+        connection.sendall(
+            struct.pack(">I", len(payload)) + payload
+        )
+
+        header = receive_exact(connection, 4)
+        size = struct.unpack(">I", header)[0]
+
+        if not 0 < size <= 1024 * 1024:
+            raise ValueError("Invalid frame")
+
+        response = json.loads(
+            receive_exact(connection, size)
+        )
+
+    valid = (
+        response.get("type") == "response"
+        and response.get("protocol") == 1
+        and response.get("id") == "launcher-probe"
+        and response.get("result", {}).get("name")
+            == "LazyRixa Core"
+        and response.get("result", {}).get("protocol") == 1
+    )
+
+    sys.exit(0 if valid else 1)
+
+except (OSError, ValueError, TypeError):
+    sys.exit(1)
+PY
+}
+
+shutdown_owned_core() {
+    if [[ -n "$core_pid" ]]; then
+        kill "$core_pid" 2>/dev/null || true
+        wait "$core_pid" 2>/dev/null || true
+    fi
+}
+
+trap shutdown_owned_core EXIT
+
+if probe_lazyrixa_core; then
+    printf 'LazyRixa: reutilizando Core existente.\n'
+else
+    printf 'LazyRixa: iniciando Core...\n'
+
+    "$core_bin" >>"$core_log" 2>&1 &
+    core_pid=$!
+
+    ready=false
+
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        if probe_lazyrixa_core; then
+            ready=true
+            break
+        fi
+
+        if ! kill -0 "$core_pid" 2>/dev/null; then
+            break
+        fi
+
+        sleep 0.1
+    done
+
+    if [[ "$ready" != true ]]; then
+        printf 'LazyRixa: Core no respondió correctamente.\n' >&2
+        tail -n 20 "$core_log" >&2 || true
+        exit 1
+    fi
+
+    printf 'LazyRixa: Core disponible.\n'
+fi
+
+printf 'LazyRixa: abriendo Studio...\n'
+
+"$studio_bin"
