@@ -9,12 +9,19 @@ project(LazyRixaStudio
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Quick)
+# Qt Quick para interfaz QML
+# Qt Network para QLocalSocket
+find_package(
+    Qt6 6.5 REQUIRED
+    COMPONENTS Quick Network
+)
 
 qt_standard_project_setup(REQUIRES 6.5)
 
 qt_add_executable(lazyrixa-studio
     src/main.cpp
+    src/CoreClient.cpp
+    src/CoreClient.h
 )
 
 # ==========================================
@@ -51,10 +58,6 @@ set_source_files_properties(
     PROPERTIES QT_RESOURCE_ALIAS WelcomePage.qml
 )
 
-# ==========================================
-# MODULO LAZYRIXA
-# ==========================================
-
 qt_add_qml_module(lazyrixa-studio
     URI LazyRixa
     VERSION 1.0
@@ -69,5 +72,7 @@ qt_add_qml_module(lazyrixa-studio
 )
 
 target_link_libraries(lazyrixa-studio
-    PRIVATE Qt6::Quick
+    PRIVATE
+        Qt6::Quick
+        Qt6::Network
 )
