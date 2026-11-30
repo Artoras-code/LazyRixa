@@ -5,38 +5,48 @@ set -Eeuo pipefail
 umask 077
 
 launcher_path="$(readlink -f -- "${BASH_SOURCE[0]}")"
-project_root="$(cd -- "$(dirname -- "$launcher_path")/.." && pwd)"
 
-core_bin="$project_root/core/target/release/lazyrixa-core"
-studio_bin="$project_root/studio/build-release/lazyrixa-studio"
+if [[ "$launcher_path" == "/usr/bin/lazyrixa" ]]; then
+    core_bin="/usr/lib/lazyrixa/lazyrixa-core"
+    studio_bin="/usr/lib/lazyrixa/lazyrixa-studio"
+else
+    project_root="$(cd -- "$(dirname -- "$launcher_path")/.." && pwd)"
+
+    core_bin="$project_root/core/target/release/lazyrixa-core"
+    studio_bin="$project_root/studio/build-release/lazyrixa-studio"
+fi
 
 runtime_dir="${XDG_RUNTIME_DIR:-}"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/lazyrixa"
 
 core_pid=""
+studio_pid=""
 
 if [[ -z "$runtime_dir" || ! -d "$runtime_dir" ]]; then
-    printf 'LazyRixa: XDG_RUNTIME_DIR no está disponible.\n' >&2
+    printf 'LazyRixa: XDG_RUNTIME_DIR no disponible.\n' >&2
     exit 1
 fi
 
-if [[ ! -x "$core_bin" ]]; then
-    printf 'LazyRixa: no se encontró el ejecutable Release de Core.\n' >&2
+if [[ ! -x "$core_bin" || ! -x "$studio_bin" ]]; then
+    printf 'LazyRixa: ejecutables no encontrados.\n' >&2
     exit 1
 fi
 
-if [[ ! -x "$studio_bin" ]]; then
-    printf 'LazyRixa: no se encontró el ejecutable Release de Studio.\n' >&2
-    exit 1
-fi
+for dependency in python3 flock; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+        printf 'LazyRixa: falta %s.\n' "$dependency" >&2
+        exit 1
+    fi
+done
 
-if ! command -v python3 >/dev/null 2>&1; then
-    printf 'LazyRixa: se requiere Python 3 para comprobar el IPC.\n' >&2
+exec 9>>"$runtime_dir/lazyrixa-launcher.lock"
+
+if ! flock -n 9; then
+    printf 'LazyRixa: ya existe una sesion abierta.\n' >&2
     exit 1
 fi
 
 mkdir -p -- "$state_dir"
-chmod 700 -- "$state_dir"
 
 socket_path="$runtime_dir/lazyrixa/core.sock"
 core_log="$state_dir/core.log"
@@ -47,8 +57,6 @@ import json
 import socket
 import struct
 import sys
-
-path = sys.argv[1]
 
 request = {
     "type": "request",
@@ -76,14 +84,15 @@ try:
 
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(0.5)
-        connection.connect(path)
+        connection.connect(sys.argv[1])
 
         connection.sendall(
             struct.pack(">I", len(payload)) + payload
         )
 
-        header = receive_exact(connection, 4)
-        size = struct.unpack(">I", header)[0]
+        size = struct.unpack(
+            ">I", receive_exact(connection, 4)
+        )[0]
 
         if not 0 < size <= 1024 * 1024:
             raise ValueError("Invalid frame")
@@ -92,37 +101,45 @@ try:
             receive_exact(connection, size)
         )
 
+    result = response.get("result", {})
+
     valid = (
         response.get("type") == "response"
         and response.get("protocol") == 1
         and response.get("id") == "launcher-probe"
-        and response.get("result", {}).get("name")
-            == "LazyRixa Core"
-        and response.get("result", {}).get("protocol") == 1
+        and result.get("name") == "LazyRixa Core"
+        and result.get("protocol") == 1
     )
 
     sys.exit(0 if valid else 1)
 
-except (OSError, ValueError, TypeError):
+except (OSError, ValueError, TypeError, AttributeError):
     sys.exit(1)
 PY
 }
 
-shutdown_owned_core() {
+settle_lazyrixa_session() {
+    if [[ -n "$studio_pid" ]]; then
+        kill "$studio_pid" 2>/dev/null || true
+        wait "$studio_pid" 2>/dev/null || true
+    fi
+
     if [[ -n "$core_pid" ]]; then
         kill "$core_pid" 2>/dev/null || true
         wait "$core_pid" 2>/dev/null || true
     fi
 }
 
-trap shutdown_owned_core EXIT
+trap settle_lazyrixa_session EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if probe_lazyrixa_core; then
     printf 'LazyRixa: reutilizando Core existente.\n'
 else
     printf 'LazyRixa: iniciando Core...\n'
 
-    "$core_bin" >>"$core_log" 2>&1 &
+    "$core_bin" 9>&- >>"$core_log" 2>&1 &
     core_pid=$!
 
     ready=false
@@ -141,14 +158,22 @@ else
     done
 
     if [[ "$ready" != true ]]; then
-        printf 'LazyRixa: Core no respondió correctamente.\n' >&2
+        printf 'LazyRixa: Core no respondio.\n' >&2
         tail -n 20 "$core_log" >&2 || true
         exit 1
     fi
-
-    printf 'LazyRixa: Core disponible.\n'
 fi
 
+printf 'LazyRixa: Core disponible.\n'
 printf 'LazyRixa: abriendo Studio...\n'
 
-"$studio_bin"
+"$studio_bin" 9>&- &
+studio_pid=$!
+
+exit_status=0
+
+wait "$studio_pid" || exit_status=$?
+
+studio_pid=""
+
+exit "$exit_status"

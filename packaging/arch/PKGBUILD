@@ -1,0 +1,101 @@
+
+pkgname=lazyrixa
+pkgver=0.1.0.alpha1
+pkgrel=1
+
+pkgdesc="A modular Linux desktop rice creation and editing studio"
+
+arch=('x86_64')
+license=('LicenseRef-Unspecified')
+
+depends=(
+    'glibc'
+    'gcc-libs'
+    'qt6-base'
+    'qt6-declarative'
+    'qt6-wayland'
+    'python'
+    'bash'
+    'coreutils'
+    'util-linux'
+)
+
+makedepends=(
+    'rust'
+    'gcc'
+    'cmake'
+    'ninja'
+)
+
+optdepends=(
+    'hyprland: Hyprland environment detection'
+    'otf-departure-mono: Original LazyRixa interface font'
+)
+
+options=('!debug')
+
+source=(
+    "lazyrixa-${pkgver}.tar.gz"
+)
+
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$srcdir/lazyrixa-$pkgver"
+
+    cargo fetch \
+        --manifest-path core/Cargo.toml \
+        --locked
+}
+
+build() {
+    cd "$srcdir/lazyrixa-$pkgver"
+
+    cargo build \
+        --manifest-path core/Cargo.toml \
+        --target-dir core/target \
+        --release \
+        --locked \
+        --offline
+
+    cmake \
+        -S studio \
+        -B studio/build-release \
+        -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr
+
+    cmake --build studio/build-release
+}
+
+check() {
+    cd "$srcdir/lazyrixa-$pkgver"
+
+    cargo test \
+        --manifest-path core/Cargo.toml \
+        --target-dir core/target \
+        --locked \
+        --offline
+
+    bash -n scripts/lazyrixa
+}
+
+package() {
+    cd "$srcdir/lazyrixa-$pkgver"
+
+    install -Dm755 \
+        core/target/release/lazyrixa-core \
+        "$pkgdir/usr/lib/lazyrixa/lazyrixa-core"
+
+    install -Dm755 \
+        studio/build-release/lazyrixa-studio \
+        "$pkgdir/usr/lib/lazyrixa/lazyrixa-studio"
+
+    install -Dm755 \
+        scripts/lazyrixa \
+        "$pkgdir/usr/bin/lazyrixa"
+
+    install -Dm644 \
+        packaging/arch/org.lazyrixa.Studio.desktop \
+        "$pkgdir/usr/share/applications/org.lazyrixa.Studio.desktop"
+}
