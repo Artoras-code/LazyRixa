@@ -1,0 +1,21 @@
+
+# Rust
+target/
+core/target/
+
+# Qt / CMake
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+
+# IDE
+.vscode/
+.idea/
+
+# Temporary files
+*.log
+*.tmp
+*.swp
+*~

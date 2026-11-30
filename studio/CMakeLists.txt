@@ -1,0 +1,73 @@
+
+cmake_minimum_required(VERSION 3.21)
+
+project(LazyRixaStudio
+    VERSION 0.1.0
+    LANGUAGES CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Quick)
+
+qt_standard_project_setup(REQUIRES 6.5)
+
+qt_add_executable(lazyrixa-studio
+    src/main.cpp
+)
+
+# ==========================================
+# RECURSOS QML
+# ==========================================
+
+set_source_files_properties(
+    qml/Main.qml
+    PROPERTIES QT_RESOURCE_ALIAS Main.qml
+)
+
+set_source_files_properties(
+    qml/Theme.qml
+    PROPERTIES QT_RESOURCE_ALIAS Theme.qml
+)
+
+set_source_files_properties(
+    qml/Components/PixelButton.qml
+    PROPERTIES QT_RESOURCE_ALIAS PixelButton.qml
+)
+
+set_source_files_properties(
+    qml/Components/PixelPanel.qml
+    PROPERTIES QT_RESOURCE_ALIAS PixelPanel.qml
+)
+
+set_source_files_properties(
+    qml/Components/AsciiHeader.qml
+    PROPERTIES QT_RESOURCE_ALIAS AsciiHeader.qml
+)
+
+set_source_files_properties(
+    qml/Pages/WelcomePage.qml
+    PROPERTIES QT_RESOURCE_ALIAS WelcomePage.qml
+)
+
+# ==========================================
+# MODULO LAZYRIXA
+# ==========================================
+
+qt_add_qml_module(lazyrixa-studio
+    URI LazyRixa
+    VERSION 1.0
+
+    QML_FILES
+        qml/Main.qml
+        qml/Theme.qml
+        qml/Components/PixelButton.qml
+        qml/Components/PixelPanel.qml
+        qml/Components/AsciiHeader.qml
+        qml/Pages/WelcomePage.qml
+)
+
+target_link_libraries(lazyrixa-studio
+    PRIVATE Qt6::Quick
+)
