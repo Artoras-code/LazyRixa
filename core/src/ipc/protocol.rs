@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::projects::catalog::{self, CatalogueIssue};
+use crate::projects::exporter::{self, ExportIssue};
 use crate::projects::files::{self, RiceFileIssue};
 use crate::projects::manager::{self, ProjectError};
 
@@ -95,6 +96,30 @@ fn rice_file_failure(id: Value, issue: RiceFileIssue) -> Value {
         RiceFileIssue::Storage => (
             "PROJECT_STORAGE_ERROR",
             "Error al acceder al almacenamiento",
+        ),
+    };
+
+    error_response(id, code, message)
+}
+
+fn export_failure(id: Value, issue: ExportIssue) -> Value {
+    let (code, message) = match issue {
+        ExportIssue::InvalidId => ("INVALID_PROJECT_ID", "Identificador de proyecto no valido"),
+
+        ExportIssue::MissingProject => ("PROJECT_NOT_FOUND", "No se encontro el proyecto"),
+
+        ExportIssue::CorruptProject => ("PROJECT_CORRUPT", "Los datos del proyecto no son validos"),
+
+        ExportIssue::EmptyRice => ("RICE_EMPTY", "El rice no contiene archivos para exportar"),
+
+        ExportIssue::InvalidFile => (
+            "INVALID_PROJECT_FILE",
+            "No se pudo leer un archivo del rice",
+        ),
+
+        ExportIssue::Storage => (
+            "PROJECT_STORAGE_ERROR",
+            "No se pudo completar la exportacion",
         ),
     };
 
@@ -329,6 +354,26 @@ pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
             }
         }
 
+        Some("project.export") => {
+            let project_id = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str);
+
+            let Some(project_id) = project_id else {
+                return error_response(
+                    id,
+                    "INVALID_PROJECT_ID",
+                    "Falta el identificador del proyecto",
+                );
+            };
+
+            match exporter::ship_rice_snapshot(project_id) {
+                Ok(result) => success_response(id, result),
+                Err(issue) => export_failure(id, issue),
+            }
+        }
+
         Some(_) => error_response(id, "METHOD_NOT_FOUND", "Metodo desconocido"),
 
         None => error_response(id, "INVALID_REQUEST", "Falta el metodo de la solicitud"),
@@ -453,5 +498,12 @@ mod tests {
         );
 
         assert_eq!(response["error"]["code"], "INVALID_FILE_NAME");
+    }
+
+    #[test]
+    fn rejects_missing_export_project_id() {
+        let response = query("project.export", json!({}));
+
+        assert_eq!(response["error"]["code"], "INVALID_PROJECT_ID");
     }
 }
