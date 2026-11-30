@@ -6,10 +6,111 @@ Item {
     id: root
 
     required property var tokens
+    required property var client
+    required property string riceId
     required property string riceName
     required property string ricePath
 
+    property bool dirty: root.client.selectedFile.length > 0
+                         && codeText.text !== root.client.content
+    property bool confirmDiscardVisible: false
+    property string pendingAction: ""
+    property string pendingFilename: ""
+
     signal backRequested()
+    signal exitRequested()
+
+    function hydrateEditor() {
+        const incoming = root.client.selectedFile.length > 0
+                       ? root.client.content
+                       : ""
+
+        if (codeText.text !== incoming)
+            codeText.text = incoming
+    }
+
+    function saveDraft() {
+        if (root.client.busy || !root.dirty)
+            return
+
+        root.client.sealRiceChanges(codeText.text)
+    }
+
+    function executeTransition(action, filename) {
+        switch (action) {
+        case "back":
+            root.backRequested()
+            break
+        case "exit":
+            root.exitRequested()
+            break
+        case "read":
+            root.client.unfoldFile(filename)
+            break
+        case "refresh":
+            root.client.refreshShelf()
+            break
+        case "import":
+            root.client.harvestConfig()
+            break
+        }
+    }
+
+    function proposeTransition(action, filename) {
+        if (root.client.busy)
+            return
+
+        if (root.dirty) {
+            root.pendingAction = action
+            root.pendingFilename = filename || ""
+            root.confirmDiscardVisible = true
+            return
+        }
+
+        root.executeTransition(action, filename || "")
+    }
+
+    function confirmDiscard() {
+        const action = root.pendingAction
+        const filename = root.pendingFilename
+
+        root.confirmDiscardVisible = false
+        root.pendingAction = ""
+        root.pendingFilename = ""
+
+        root.hydrateEditor()
+        root.executeTransition(action, filename)
+    }
+
+    function requestAppExit() {
+        root.proposeTransition("exit", "")
+    }
+
+    onVisibleChanged: {
+        if (visible && riceId.length > 0)
+            root.client.enterRice(riceId)
+    }
+
+    Connections {
+        target: root.client
+
+        function onContentChanged() {
+            root.hydrateEditor()
+        }
+
+        function onSelectedFileChanged() {
+            root.hydrateEditor()
+        }
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+S"]
+        enabled: root.visible && root.dirty
+                 && !root.client.busy
+                 && !root.confirmDiscardVisible
+
+        onActivated: root.saveDraft()
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -25,7 +126,6 @@ Item {
         anchors.margins: 18
 
         height: 74
-
         color: root.tokens.surface
         border.color: root.tokens.secondary
         border.width: 2
@@ -38,24 +138,25 @@ Item {
             PixelButton {
                 width: 155
                 height: 42
-
                 anchors.verticalCenter: parent.verticalCenter
 
                 tokens: root.tokens
                 label: "BACK TO RICES"
 
-                onActivated: root.backRequested()
+                enabled: !root.client.busy
+
+                onActivated: {
+                    root.proposeTransition("back", "")
+                }
             }
 
             Column {
                 width: parent.width - 171
-
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
 
                 Text {
                     width: parent.width
-
                     text: "LAZYRIXA / WORKSPACE"
 
                     color: root.tokens.accent
@@ -66,7 +167,6 @@ Item {
 
                 Text {
                     width: parent.width
-
                     text: root.riceName.toUpperCase()
 
                     color: root.tokens.foreground
@@ -87,7 +187,6 @@ Item {
         anchors.margins: 18
 
         height: 36
-
         color: root.tokens.surface
         border.color: root.tokens.secondary
         border.width: 1
@@ -99,8 +198,9 @@ Item {
 
             Text {
                 width: Math.min(190, parent.width * 0.35)
-
-                text: "PROJECT / OPENED"
+                text: root.dirty
+                    ? "FILE / MODIFIED"
+                    : root.client.status
 
                 color: root.tokens.accent
                 font.family: root.tokens.fontFamily
@@ -109,8 +209,7 @@ Item {
             }
 
             Text {
-                width: parent.width - 202
-
+                width: Math.max(0, parent.width - 202)
                 text: root.ricePath
 
                 color: root.tokens.foreground
@@ -145,91 +244,148 @@ Item {
             )
 
             height: parent.height
-
             color: root.tokens.surface
             border.color: root.tokens.secondary
             border.width: 2
 
-            Column {
+            Flickable {
                 anchors.fill: parent
-                anchors.margins: 16
-                spacing: 14
+                anchors.margins: 14
 
-                Text {
+                clip: true
+                contentWidth: width
+                contentHeight: explorerItems.implicitHeight
+
+                Column {
+                    id: explorerItems
                     width: parent.width
+                    spacing: 12
 
-                    text: "PROJECT EXPLORER"
+                    Text {
+                        width: parent.width
+                        text: "PROJECT EXPLORER"
 
-                    color: root.tokens.accent
-                    font.family: root.tokens.fontFamily
-                    font.pixelSize: 12
-                    elide: Text.ElideRight
-                }
+                        color: root.tokens.accent
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
 
-                Rectangle {
-                    width: parent.width
-                    height: 2
-                    color: root.tokens.secondary
-                }
+                    Rectangle {
+                        width: parent.width
+                        height: 2
+                        color: root.tokens.secondary
+                    }
 
-                Text {
-                    width: parent.width
+                    Text {
+                        width: parent.width
+                        text: "> " + root.riceName
 
-                    text: "> " + root.riceName
+                        color: root.tokens.foreground
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
 
-                    color: root.tokens.foreground
-                    font.family: root.tokens.fontFamily
-                    font.pixelSize: 12
-                    elide: Text.ElideRight
-                }
+                    Text {
+                        width: parent.width
+                        text: "   > rice/"
 
-                Text {
-                    width: parent.width
+                        color: root.tokens.accent
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 12
+                    }
 
-                    text: "   > rice/"
+                    Repeater {
+                        model: root.client.files
 
-                    color: root.tokens.accent
-                    font.family: root.tokens.fontFamily
-                    font.pixelSize: 12
-                }
+                        delegate: PixelButton {
+                            width: explorerItems.width
+                            height: 36
 
-                Text {
-                    width: parent.width
+                            tokens: root.tokens
+                            label: modelData.name
 
-                    text: "CONTENTS / NOT INDEXED"
+                            enabled: !root.client.busy
 
-                    color: root.tokens.secondary
-                    font.family: root.tokens.fontFamily
-                    font.pixelSize: 10
-                    wrapMode: Text.WordWrap
-                }
+                            onActivated: {
+                                root.proposeTransition(
+                                    "read",
+                                    modelData.name
+                                )
+                            }
+                        }
+                    }
 
-                Rectangle {
-                    width: parent.width
-                    height: 2
-                    color: root.tokens.secondary
-                }
+                    Text {
+                        width: parent.width
 
-                Text {
-                    width: parent.width
+                        visible: root.client.files.length === 0
 
-                    text: "ADAPTER / HYPRLAND"
+                        text: root.client.busy
+                            ? "SCANNING / PLEASE WAIT"
+                            : "NO RICE FILES FOUND"
 
-                    color: root.tokens.foreground
-                    font.family: root.tokens.fontFamily
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
-                }
+                        color: root.tokens.secondary
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 11
+                        wrapMode: Text.WordWrap
+                    }
 
-                Text {
-                    width: parent.width
+                    Rectangle {
+                        width: parent.width
+                        height: 2
+                        color: root.tokens.secondary
+                    }
 
-                    text: "MODE / READ ONLY"
+                    Text {
+                        width: parent.width
+                        text: "ADAPTER / HYPRLAND"
 
-                    color: root.tokens.accent
-                    font.family: root.tokens.fontFamily
-                    font.pixelSize: 11
-                    wrapMode: Text.WordWrap
+                        color: root.tokens.foreground
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 11
+                    }
+
+                    Text {
+                        width: parent.width
+
+                        text: root.dirty
+                            ? "EDITOR / MODIFIED"
+                            : "EDITOR / READY"
+
+                        color: root.tokens.accent
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 11
+                    }
+
+                    PixelButton {
+                        width: parent.width
+                        height: 42
+
+                        tokens: root.tokens
+                        label: "IMPORT CONFIG"
+
+                        enabled: !root.client.busy
+
+                        onActivated: {
+                            root.proposeTransition("import", "")
+                        }
+                    }
+
+                    PixelButton {
+                        width: parent.width
+                        height: 42
+
+                        tokens: root.tokens
+                        label: "REFRESH FILES"
+
+                        enabled: !root.client.busy
+
+                        onActivated: {
+                            root.proposeTransition("refresh", "")
+                        }
+                    }
                 }
             }
         }
@@ -245,20 +401,22 @@ Item {
             )
 
             height: parent.height
-
             color: root.tokens.surface
             border.color: root.tokens.secondary
             border.width: 2
 
             Column {
                 anchors.fill: parent
-                anchors.margins: 16
-                spacing: 12
+                anchors.margins: 14
+                spacing: 10
 
                 Text {
                     width: parent.width
+                    height: 20
 
-                    text: "EDITOR / WORKSPACE"
+                    text: root.client.selectedFile.length > 0
+                        ? "EDITOR / " + root.client.selectedFile
+                        : "EDITOR / NO FILE SELECTED"
 
                     color: root.tokens.accent
                     font.family: root.tokens.fontFamily
@@ -272,65 +430,248 @@ Item {
                     color: root.tokens.secondary
                 }
 
-                Rectangle {
+                Row {
                     width: parent.width
-                    height: Math.max(
-                        0,
-                        parent.height - 56
-                    )
+                    height: 40
+                    spacing: 10
+
+                    PixelButton {
+                        width: Math.min(172, parent.width * 0.45)
+                        height: 36
+
+                        tokens: root.tokens
+                        label: root.client.busy
+                            ? "WORKING..."
+                            : "SAVE CHANGES"
+
+                        enabled: root.dirty && !root.client.busy
+
+                        onActivated: root.saveDraft()
+                    }
+
+                    Text {
+                        width: Math.max(
+                            0,
+                            parent.width - 182
+                        )
+
+                        height: parent.height
+                        verticalAlignment: Text.AlignVCenter
+
+                        text: root.dirty
+                            ? "MODIFIED / UNSAVED"
+                            : "NO PENDING CHANGES"
+
+                        color: root.dirty
+                            ? root.tokens.accent
+                            : root.tokens.foreground
+
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    height: 18
+
+                    text: root.client.status
+
+                    color: root.tokens.foreground
+                    font.family: root.tokens.fontFamily
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+
+                Rectangle {
+                    id: codeSurface
+
+                    width: parent.width
+                    height: Math.max(0, parent.height - 120)
 
                     color: root.tokens.background
                     border.color: root.tokens.secondary
                     border.width: 1
 
-                    Column {
-                        anchors.centerIn: parent
+                    Flickable {
+                        id: codeViewport
 
-                        width: Math.max(
-                            0,
-                            parent.width - 36
+                        anchors.fill: parent
+                        clip: true
+
+                        contentWidth: Math.max(
+                            width,
+                            codeText.paintedWidth + 28
                         )
 
-                        spacing: 16
+                        contentHeight: Math.max(
+                            height,
+                            codeText.paintedHeight + 28
+                        )
 
-                        Text {
-                            width: parent.width
+                        TextEdit {
+                            id: codeText
 
-                            text: "RICE WORKSPACE_"
+                            x: 12
+                            y: 12
 
-                            horizontalAlignment: Text.AlignHCenter
+                            width: Math.max(
+                                0,
+                                codeViewport.width - 24
+                            )
+
+                            height: Math.max(
+                                0,
+                                codeViewport.contentHeight - 24
+                            )
+
+                            textFormat: TextEdit.PlainText
+                            wrapMode: TextEdit.NoWrap
+
+                            readOnly: root.client.busy
+                                      || root.client.selectedFile.length === 0
+                                      || root.confirmDiscardVisible
+
+                            selectByMouse: true
 
                             color: root.tokens.foreground
-                            font.family: root.tokens.fontFamily
-                            font.pixelSize: 19
-                            elide: Text.ElideRight
-                        }
+                            selectionColor: root.tokens.secondary
+                            selectedTextColor: root.tokens.foreground
 
-                        Text {
-                            width: parent.width
-
-                            text: "> PROJECT READY"
-
-                            horizontalAlignment: Text.AlignHCenter
-
-                            color: root.tokens.accent
                             font.family: root.tokens.fontFamily
                             font.pixelSize: 12
-                        }
 
-                        Text {
-                            width: parent.width
+                            onCursorRectangleChanged: {
+                                const cursor = cursorRectangle
 
-                            text: "El editor de archivos se integrara en la siguiente etapa."
+                                const right = x + cursor.x
+                                              + cursor.width
+                                const bottom = y + cursor.y
+                                               + cursor.height
 
-                            wrapMode: Text.WordWrap
-                            horizontalAlignment: Text.AlignHCenter
+                                if (right > codeViewport.contentX
+                                        + codeViewport.width) {
+                                    codeViewport.contentX =
+                                        right - codeViewport.width
+                                } else if (x + cursor.x
+                                           < codeViewport.contentX) {
+                                    codeViewport.contentX = x + cursor.x
+                                }
 
-                            color: root.tokens.foreground
-                            font.family: root.tokens.fontFamily
-                            font.pixelSize: 11
+                                if (bottom > codeViewport.contentY
+                                        + codeViewport.height) {
+                                    codeViewport.contentY =
+                                        bottom - codeViewport.height
+                                } else if (y + cursor.y
+                                           < codeViewport.contentY) {
+                                    codeViewport.contentY = y + cursor.y
+                                }
+                            }
                         }
                     }
+
+                    Text {
+                        anchors.centerIn: parent
+
+                        width: Math.max(0, parent.width - 36)
+
+                        visible: root.client.selectedFile.length === 0
+
+                        text: root.client.busy
+                            ? "LOADING PROJECT FILES..."
+                            : "NO FILE SELECTED\nIMPORT A CONFIG TO BEGIN"
+
+                        horizontalAlignment: Text.AlignHCenter
+
+                        color: root.tokens.accent
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 12
+                        wrapMode: Text.WordWrap
+                    }
+                }
+            }
+        }
+    }
+
+    Item {
+        anchors.fill: parent
+        visible: root.confirmDiscardVisible
+        z: 100
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#B3292831"
+
+            MouseArea {
+                anchors.fill: parent
+            }
+        }
+
+        PixelPanel {
+            id: discardPanel
+
+            anchors.centerIn: parent
+
+            width: Math.min(480, parent.width - 48)
+            height: 220
+
+            tokens: root.tokens
+        }
+
+        Column {
+            anchors.centerIn: discardPanel
+
+            width: discardPanel.width - 40
+            spacing: 20
+
+            Text {
+                width: parent.width
+
+                text: "UNSAVED CHANGES"
+
+                color: root.tokens.accent
+                font.family: root.tokens.fontFamily
+                font.pixelSize: 18
+            }
+
+            Text {
+                width: parent.width
+
+                text: "Hay cambios sin guardar. Si continuas, se descartaran."
+
+                color: root.tokens.foreground
+                font.family: root.tokens.fontFamily
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+            }
+
+            Row {
+                width: parent.width
+                spacing: 10
+
+                PixelButton {
+                    width: (parent.width - 10) / 2
+                    height: 42
+
+                    tokens: root.tokens
+                    label: "KEEP EDITING"
+
+                    onActivated: {
+                        root.confirmDiscardVisible = false
+                        root.pendingAction = ""
+                        root.pendingFilename = ""
+                    }
+                }
+
+                PixelButton {
+                    width: (parent.width - 10) / 2
+                    height: 42
+
+                    tokens: root.tokens
+                    label: "DISCARD"
+
+                    onActivated: root.confirmDiscard()
                 }
             }
         }

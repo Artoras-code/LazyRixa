@@ -13,7 +13,10 @@ Window {
     minimumHeight: 480
 
     visible: true
-    title: "LazyRixa Studio v0.1.0"
+
+    title: window.workspaceVisible
+        ? "LazyRixa Studio - " + window.workspaceRiceName
+        : "LazyRixa Studio v0.1.0"
 
     Theme {
         id: theme
@@ -28,8 +31,35 @@ Window {
     property bool myRicesVisible: false
     property bool workspaceVisible: false
 
+    property string workspaceRiceId: ""
     property string workspaceRiceName: ""
     property string workspaceRicePath: ""
+
+    function resolveRiceId(path) {
+        const projects = riceVaultClient.rices
+
+        for (let i = 0; i < projects.length; i++) {
+            if (projects[i].path === path)
+                return projects[i].id
+        }
+
+        return ""
+    }
+
+    onClosing: function(close) {
+        if (!window.workspaceVisible)
+            return
+
+        if (riceFileClient.busy) {
+            close.accepted = false
+            return
+        }
+
+        if (workspace.dirty) {
+            close.accepted = false
+            workspace.requestAppExit()
+        }
+    }
 
     WelcomePage {
         anchors.fill: parent
@@ -71,6 +101,15 @@ Window {
         target: riceVaultClient
 
         function onRiceAwakened(name, path) {
+            const projectId = window.resolveRiceId(path)
+
+            if (projectId.length === 0) {
+                window.statusMessage =
+                    "ERROR / PROJECT ID NOT FOUND"
+                return
+            }
+
+            window.workspaceRiceId = projectId
             window.workspaceRiceName = name
             window.workspaceRicePath = path
 
@@ -276,18 +315,27 @@ Window {
     }
 
     RiceWorkspace {
+        id: workspace
+
         anchors.fill: parent
 
         visible: window.workspaceVisible
         z: 50
 
         tokens: theme
+        client: riceFileClient
+
+        riceId: window.workspaceRiceId
         riceName: window.workspaceRiceName
         ricePath: window.workspaceRicePath
 
         onBackRequested: {
             window.workspaceVisible = false
             window.myRicesVisible = true
+        }
+
+        onExitRequested: {
+            Qt.quit()
         }
     }
 
