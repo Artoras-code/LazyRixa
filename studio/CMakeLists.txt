@@ -20,6 +20,8 @@ qt_add_executable(lazyrixa-studio
     src/main.cpp
     src/CoreClient.cpp
     src/CoreClient.h
+    src/RiceVaultClient.cpp
+    src/RiceVaultClient.h
 )
 
 set_source_files_properties(
@@ -62,6 +64,11 @@ set_source_files_properties(
     PROPERTIES QT_RESOURCE_ALIAS WelcomePage.qml
 )
 
+set_source_files_properties(
+    qml/Pages/MyRicesPage.qml
+    PROPERTIES QT_RESOURCE_ALIAS MyRicesPage.qml
+)
+
 qt_add_qml_module(lazyrixa-studio
     URI LazyRixa
     VERSION 1.0
@@ -75,6 +82,7 @@ qt_add_qml_module(lazyrixa-studio
         qml/Components/SystemInfo.qml
         qml/Components/CreateRiceDialog.qml
         qml/Pages/WelcomePage.qml
+        qml/Pages/MyRicesPage.qml
 )
 
 target_link_libraries(lazyrixa-studio

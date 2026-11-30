@@ -24,6 +24,7 @@ Window {
     property string statusMessage: "SYSTEM READY"
     property bool systemInfoVisible: false
     property bool createRiceVisible: false
+    property bool myRicesVisible: false
 
     WelcomePage {
         anchors.fill: parent
@@ -56,6 +57,15 @@ Window {
         function onRiceForged(name, path) {
             window.statusMessage =
                 "RICE / " + name.toUpperCase() + " / CREATED"
+        }
+    }
+
+    Connections {
+        target: riceVaultClient
+
+        function onRiceAwakened(name, path) {
+            window.statusMessage =
+                "RICE / " + name.toUpperCase() + " / LOADED"
         }
     }
 
@@ -118,6 +128,25 @@ Window {
 
                 onActivated: {
                     window.systemInfoVisible = true
+                }
+            }
+        }
+
+        Item {
+            width: parent.width
+            height: 42
+
+            PixelButton {
+                anchors.right: parent.right
+
+                width: 180
+                height: 38
+
+                tokens: theme
+                label: "MY RICES"
+
+                onActivated: {
+                    window.myRicesVisible = true
                 }
             }
         }
@@ -188,6 +217,45 @@ Window {
 
             onCloseRequested: {
                 window.createRiceVisible = false
+            }
+        }
+    }
+
+    Item {
+        anchors.fill: parent
+
+        visible: window.myRicesVisible
+        z: 40
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#B3292831"
+
+            MouseArea {
+                anchors.fill: parent
+
+                onClicked: {
+                    window.myRicesVisible = false
+                }
+            }
+        }
+
+        MyRicesPage {
+            anchors.centerIn: parent
+
+            width: Math.min(620, parent.width - 48)
+            height: 500
+
+            tokens: theme
+            client: riceVaultClient
+
+            onCloseRequested: {
+                window.myRicesVisible = false
+            }
+
+            onNewRiceRequested: {
+                window.myRicesVisible = false
+                window.createRiceVisible = true
             }
         }
     }

@@ -2,24 +2,27 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
-#include <QCoreApplication>
-#include <QObject>
 
 #include "CoreClient.h"
+#include "RiceVaultClient.h"
 
 int main(int argc, char *argv[])
 {
     QGuiApplication app(argc, argv);
 
-    // Cliente IPC nativo.
     CoreClient coreClient;
+    RiceVaultClient riceVaultClient;
 
     QQmlApplicationEngine engine;
 
-    // Exponer CoreClient a QML.
     engine.rootContext()->setContextProperty(
         "coreClient",
         &coreClient
+    );
+
+    engine.rootContext()->setContextProperty(
+        "riceVaultClient",
+        &riceVaultClient
     );
 
     QObject::connect(
