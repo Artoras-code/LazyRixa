@@ -1,9 +1,7 @@
 use serde_json::{Value, json};
 
 use crate::projects::catalog::{self, CatalogueIssue};
-
 use crate::projects::files::{self, RiceFileIssue};
-
 use crate::projects::manager::{self, ProjectError};
 
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -88,6 +86,11 @@ fn rice_file_failure(id: Value, issue: RiceFileIssue) -> Value {
         RiceFileIssue::TooLarge => ("FILE_TOO_LARGE", "El archivo supera el limite permitido"),
 
         RiceFileIssue::NotText => ("FILE_NOT_UTF8", "El archivo no contiene texto UTF-8 valido"),
+
+        RiceFileIssue::StaleRevision => (
+            "PROJECT_REVISION_CONFLICT",
+            "El archivo cambio desde la ultima lectura",
+        ),
 
         RiceFileIssue::Storage => (
             "PROJECT_STORAGE_ERROR",
@@ -281,6 +284,51 @@ pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
             }
         }
 
+        Some("project.save") => {
+            let params = request.get("params");
+
+            let project_id = params
+                .and_then(|value| value.get("id"))
+                .and_then(Value::as_str);
+
+            let filename = params
+                .and_then(|value| value.get("file"))
+                .and_then(Value::as_str);
+
+            let expected = params
+                .and_then(|value| value.get("expected"))
+                .and_then(Value::as_str);
+
+            let edited = params
+                .and_then(|value| value.get("content"))
+                .and_then(Value::as_str);
+
+            let Some(project_id) = project_id else {
+                return error_response(
+                    id,
+                    "INVALID_PROJECT_ID",
+                    "Falta el identificador del proyecto",
+                );
+            };
+
+            let Some(filename) = filename else {
+                return error_response(id, "INVALID_FILE_NAME", "Falta el nombre del archivo");
+            };
+
+            let (Some(expected), Some(edited)) = (expected, edited) else {
+                return error_response(
+                    id,
+                    "INVALID_FILE_CONTENT",
+                    "Faltan el contenido original o el editado",
+                );
+            };
+
+            match files::seal_rice_revision(project_id, filename, expected, edited) {
+                Ok(result) => success_response(id, result),
+                Err(issue) => rice_file_failure(id, issue),
+            }
+        }
+
         Some(_) => error_response(id, "METHOD_NOT_FOUND", "Metodo desconocido"),
 
         None => error_response(id, "INVALID_REQUEST", "Falta el metodo de la solicitud"),
@@ -386,6 +434,21 @@ mod tests {
             json!({
                 "id": "rice-studio-1",
                 "file": "../../.ssh/id_rsa"
+            }),
+        );
+
+        assert_eq!(response["error"]["code"], "INVALID_FILE_NAME");
+    }
+
+    #[test]
+    fn rejects_unsafe_file_save() {
+        let response = query(
+            "project.save",
+            json!({
+                "id": "rice-studio-1",
+                "file": "../hyprland.lua",
+                "expected": "original",
+                "content": "editado"
             }),
         );
 

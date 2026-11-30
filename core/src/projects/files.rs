@@ -4,6 +4,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::projects::catalog::{self, CatalogueIssue};
 use crate::system::detector;
@@ -24,6 +26,7 @@ pub enum RiceFileIssue {
     InvalidFile,
     TooLarge,
     NotText,
+    StaleRevision,
     Storage,
 }
 
@@ -102,21 +105,70 @@ fn discover_live_seed() -> Result<(PathBuf, &'static str), RiceFileIssue> {
                 return Ok((candidate, filename));
             }
 
-            Ok(_) => {
-                return Err(RiceFileIssue::InvalidFile);
-            }
+            Ok(_) => return Err(RiceFileIssue::InvalidFile),
 
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 continue;
             }
 
-            Err(_) => {
-                return Err(RiceFileIssue::Storage);
-            }
+            Err(_) => return Err(RiceFileIssue::Storage),
         }
     }
 
     Err(RiceFileIssue::MissingSource)
+}
+
+fn guard_rice_revision(current: &str, expected: &str) -> Result<(), RiceFileIssue> {
+    if current == expected {
+        Ok(())
+    } else {
+        Err(RiceFileIssue::StaleRevision)
+    }
+}
+
+fn seal_rice_snapshot(destination: &Path, contents: &[u8]) -> Result<(), RiceFileIssue> {
+    let parent = destination.parent().ok_or(RiceFileIssue::Storage)?;
+
+    let filename = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(RiceFileIssue::InvalidName)?;
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| RiceFileIssue::Storage)?
+        .as_nanos();
+
+    let temporary = parent.join(format!(
+        ".{filename}.lazyrixa-{}-{nonce}.tmp",
+        process::id()
+    ));
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|_| RiceFileIssue::Storage)?;
+
+    if file
+        .write_all(contents)
+        .and_then(|_| file.sync_all())
+        .is_err()
+    {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(RiceFileIssue::Storage);
+    }
+
+    drop(file);
+
+    if fs::rename(&temporary, destination).is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err(RiceFileIssue::Storage);
+    }
+
+    Ok(())
 }
 
 pub fn harvest_live_config(project_id: &str) -> Result<Value, RiceFileIssue> {
@@ -147,9 +199,7 @@ pub fn harvest_live_config(project_id: &str) -> Result<Value, RiceFileIssue> {
             return Err(RiceFileIssue::AlreadyImported);
         }
 
-        Err(_) => {
-            return Err(RiceFileIssue::Storage);
-        }
+        Err(_) => return Err(RiceFileIssue::Storage),
     };
 
     if output
@@ -159,7 +209,6 @@ pub fn harvest_live_config(project_id: &str) -> Result<Value, RiceFileIssue> {
     {
         drop(output);
         let _ = fs::remove_file(&destination);
-
         return Err(RiceFileIssue::Storage);
     }
 
@@ -192,9 +241,7 @@ pub fn inventory_rice_files(project_id: &str) -> Result<Value, RiceFileIssue> {
 
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
 
-            Err(_) => {
-                return Err(RiceFileIssue::Storage);
-            }
+            Err(_) => return Err(RiceFileIssue::Storage),
         }
     }
 
@@ -209,9 +256,7 @@ pub fn unfold_rice_file(project_id: &str, filename: &str) -> Result<Value, RiceF
     guard_rice_filename(filename)?;
 
     let shelf = locate_rice_shelf(project_id)?;
-    let path = shelf.join(filename);
-
-    let contents = retrieve_rice_text(&path)?;
+    let contents = retrieve_rice_text(&shelf.join(filename))?;
 
     Ok(json!({
         "id": project_id,
@@ -219,6 +264,39 @@ pub fn unfold_rice_file(project_id: &str, filename: &str) -> Result<Value, RiceF
         "content": contents,
         "bytes": contents.len(),
         "status": "read"
+    }))
+}
+
+pub fn seal_rice_revision(
+    project_id: &str,
+    filename: &str,
+    expected: &str,
+    edited: &str,
+) -> Result<Value, RiceFileIssue> {
+    guard_rice_filename(filename)?;
+
+    validate_rice_text(expected.as_bytes())?;
+    validate_rice_text(edited.as_bytes())?;
+
+    let shelf = locate_rice_shelf(project_id)?;
+    let destination = shelf.join(filename);
+
+    let current = retrieve_rice_text(&destination)?;
+
+    guard_rice_revision(&current, expected)?;
+
+    let changed = current != edited;
+
+    if changed {
+        seal_rice_snapshot(&destination, edited.as_bytes())?;
+    }
+
+    Ok(json!({
+        "id": project_id,
+        "file": filename,
+        "bytes": edited.len(),
+        "changed": changed,
+        "status": "saved"
     }))
 }
 
@@ -255,5 +333,18 @@ mod tests {
         let oversized = vec![b'a'; MAX_RICE_BYTES + 1];
 
         assert_eq!(validate_rice_text(&oversized), Err(RiceFileIssue::TooLarge));
+    }
+
+    #[test]
+    fn refuses_stale_rice_revision() {
+        assert_eq!(
+            guard_rice_revision("nuevo contenido", "anterior"),
+            Err(RiceFileIssue::StaleRevision)
+        );
+    }
+
+    #[test]
+    fn accepts_matching_rice_revision() {
+        assert!(guard_rice_revision("original", "original").is_ok());
     }
 }
