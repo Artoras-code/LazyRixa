@@ -22,7 +22,7 @@ pub enum ProjectError {
 // VALIDACION DEL NOMBRE
 // ==========================================
 
-fn project_slug(name: &str) -> Result<String, ProjectError> {
+pub(super) fn project_slug(name: &str) -> Result<String, ProjectError> {
     let name = name.trim();
 
     if name.is_empty() || name.chars().count() > 64 {
@@ -65,7 +65,7 @@ fn project_slug(name: &str) -> Result<String, ProjectError> {
 // DIRECTORIO DE PROYECTOS
 // ==========================================
 
-fn projects_directory() -> Result<PathBuf, ProjectError> {
+pub(super) fn projects_directory() -> Result<PathBuf, ProjectError> {
     let data_home = env::var_os("XDG_DATA_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)

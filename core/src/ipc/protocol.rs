@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
 
+use crate::projects::catalog::{self, CatalogueIssue};
+
 use crate::projects::manager::{self, ProjectError};
 
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -24,6 +26,32 @@ fn success_response(id: Value, result: Value) -> Value {
         "id": id,
         "result": result
     })
+}
+
+fn catalogue_failure(id: Value, issue: CatalogueIssue) -> Value {
+    match issue {
+        CatalogueIssue::InvalidId => error_response(
+            id,
+            "INVALID_PROJECT_ID",
+            "Identificador de proyecto no valido",
+        ),
+
+        CatalogueIssue::Missing => {
+            error_response(id, "PROJECT_NOT_FOUND", "No se encontro el proyecto")
+        }
+
+        CatalogueIssue::Corrupt => error_response(
+            id,
+            "PROJECT_CORRUPT",
+            "El proyecto contiene archivos invalidos",
+        ),
+
+        CatalogueIssue::Storage => error_response(
+            id,
+            "PROJECT_STORAGE_ERROR",
+            "No se pudo acceder al almacenamiento",
+        ),
+    }
 }
 
 pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
@@ -112,6 +140,31 @@ pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
                     "PROJECT_STORAGE_ERROR",
                     "No se pudo crear el proyecto en disco",
                 ),
+            }
+        }
+
+        Some("project.list") => match catalog::unearth_rices() {
+            Ok(result) => success_response(id, result),
+            Err(issue) => catalogue_failure(id, issue),
+        },
+
+        Some("project.open") => {
+            let project_id = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str);
+
+            let Some(project_id) = project_id else {
+                return error_response(
+                    id,
+                    "INVALID_PROJECT_ID",
+                    "Falta el identificador del proyecto",
+                );
+            };
+
+            match catalog::awaken_rice(project_id) {
+                Ok(result) => success_response(id, result),
+                Err(issue) => catalogue_failure(id, issue),
             }
         }
 
@@ -234,5 +287,39 @@ mod tests {
         );
 
         assert_eq!(response["error"]["code"], "INVALID_PROJECT_NAME");
+    }
+
+    #[test]
+    fn rejects_missing_project_id() {
+        let response = process_request(
+            json!({
+                "type": "request",
+                "protocol": 1,
+                "id": "test-007",
+                "method": "project.open",
+                "params": {}
+            }),
+            mock_probe,
+        );
+
+        assert_eq!(response["error"]["code"], "INVALID_PROJECT_ID");
+    }
+
+    #[test]
+    fn rejects_unsafe_project_id() {
+        let response = process_request(
+            json!({
+                "type": "request",
+                "protocol": 1,
+                "id": "test-008",
+                "method": "project.open",
+                "params": {
+                    "id": "../hypr"
+                }
+            }),
+            mock_probe,
+        );
+
+        assert_eq!(response["error"]["code"], "INVALID_PROJECT_ID");
     }
 }
