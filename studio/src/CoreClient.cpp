@@ -2,12 +2,12 @@
 #include "CoreClient.h"
 
 #include <QJsonDocument>
-#include <QJsonObject>
 #include <QJsonParseError>
 #include <QtGlobal>
 
 namespace {
 constexpr quint32 MaxMessageSize = 1024 * 1024;
+constexpr int TimeoutMs = 5000;
 }
 
 // ==========================================
@@ -17,8 +17,17 @@ constexpr quint32 MaxMessageSize = 1024 * 1024;
 CoreClient::CoreClient(QObject *parent)
     : QObject(parent)
 {
+    m_timeout.setSingleShot(true);
+    m_timeout.setInterval(TimeoutMs);
+
+    connect(&m_timeout, &QTimer::timeout,
+            this, [this]() {
+        if (m_waiting)
+            fail("TIMEOUT");
+    });
+
     connect(&m_socket, &QLocalSocket::connected,
-            this, &CoreClient::sendHello);
+            this, &CoreClient::sendRequest);
 
     connect(&m_socket, &QLocalSocket::readyRead,
             this, &CoreClient::readIncoming);
@@ -26,15 +35,18 @@ CoreClient::CoreClient(QObject *parent)
     connect(&m_socket, &QLocalSocket::disconnected,
             this, [this]() {
         if (m_waiting) {
-            fail("CORE / CONNECTION CLOSED");
+            if (m_socket.bytesAvailable() > 0)
+                readIncoming();
+
+            if (m_waiting)
+                fail("CONNECTION CLOSED");
         }
     });
 
     connect(&m_socket, &QLocalSocket::errorOccurred,
             this, [this](QLocalSocket::LocalSocketError) {
-        if (m_waiting) {
-            fail("CORE / " + m_socket.errorString());
-        }
+        if (m_waiting)
+            fail(m_socket.errorString());
     });
 }
 
@@ -69,50 +81,108 @@ void CoreClient::setReady(bool value)
     emit readyChanged();
 }
 
+void CoreClient::setSystemStatus(const QString &value)
+{
+    if (m_systemStatus == value)
+        return;
+
+    m_systemStatus = value;
+    emit systemInfoChanged();
+}
+
 // ==========================================
-// CONECTAR CON RUST
+// INICIAR CONEXION CON CORE
 // ==========================================
 
 void CoreClient::connectToCore()
 {
+    setReady(false);
+    setVersion("");
+    setStatus("CORE / CONNECTING");
+
+    m_hyprlandVersion = "—";
+    m_configFormat = "unknown";
+    m_hyprlandActive = false;
+
+    setSystemStatus("SYSTEM / NOT CHECKED");
+    emit systemInfoChanged();
+
+    startOperation(Operation::Hello);
+}
+
+// ==========================================
+// SOLICITAR INFORMACION DE HYPRLAND
+// ==========================================
+
+void CoreClient::probeSystem()
+{
+    if (!m_ready) {
+        setSystemStatus("SYSTEM / CORE OFFLINE");
+        return;
+    }
+
+    setSystemStatus("SYSTEM / DETECTING");
+    startOperation(Operation::Probe);
+}
+
+// ==========================================
+// PREPARAR UNA OPERACION IPC
+// ==========================================
+
+void CoreClient::startOperation(Operation operation)
+{
     m_waiting = false;
+    m_timeout.stop();
     m_socket.abort();
 
     m_buffer.clear();
     m_expectedSize = 0;
-
-    setReady(false);
-    setVersion("");
+    m_operation = operation;
 
     const QString runtime =
         qEnvironmentVariable("XDG_RUNTIME_DIR");
 
     if (runtime.isEmpty()) {
-        setStatus("CORE / RUNTIME DIR MISSING");
+        fail("RUNTIME DIR MISSING");
         return;
     }
 
-    const QString socketPath =
+    const QString path =
         runtime + "/lazyrixa/core.sock";
 
     m_waiting = true;
-    setStatus("CORE / CONNECTING");
+    m_timeout.start();
 
-    m_socket.connectToServer(socketPath);
+    m_socket.connectToServer(path);
 }
 
 // ==========================================
-// ENVIAR HANDSHAKE
+// ENVIAR SOLICITUD JSON
 // ==========================================
 
-void CoreClient::sendHello()
+void CoreClient::sendRequest()
 {
+    if (!m_waiting)
+        return;
+
+    const bool isHello =
+        m_operation == Operation::Hello;
+
+    QJsonObject params;
+
+    if (!isHello)
+        params.insert("adapter", "hyprland");
+
     const QJsonObject request{
         {"type", "request"},
         {"protocol", 1},
-        {"id", "studio-hello-001"},
-        {"method", "core.hello"},
-        {"params", QJsonObject{}}
+        {"id", isHello
+            ? "studio-hello-001"
+            : "studio-probe-001"},
+        {"method", isHello
+            ? "core.hello"
+            : "system.probe"},
+        {"params", params}
     };
 
     const QByteArray payload =
@@ -121,34 +191,35 @@ void CoreClient::sendHello()
 
     if (payload.isEmpty() ||
         payload.size() > MaxMessageSize) {
-        fail("CORE / INVALID REQUEST SIZE");
+        fail("INVALID REQUEST SIZE");
         return;
     }
 
-    const quint32 length =
+    const quint32 size =
         static_cast<quint32>(payload.size());
 
-    // Cabecera big-endian de 4 bytes.
     QByteArray frame;
     frame.reserve(4 + payload.size());
 
-    frame.append(static_cast<char>((length >> 24) & 0xFF));
-    frame.append(static_cast<char>((length >> 16) & 0xFF));
-    frame.append(static_cast<char>((length >> 8) & 0xFF));
-    frame.append(static_cast<char>(length & 0xFF));
+    // Cabecera de longitud big-endian
+    frame.append(char((size >> 24) & 0xFF));
+    frame.append(char((size >> 16) & 0xFF));
+    frame.append(char((size >> 8) & 0xFF));
+    frame.append(char(size & 0xFF));
 
     frame.append(payload);
 
     if (m_socket.write(frame) < 0) {
-        fail("CORE / WRITE FAILED");
+        fail("WRITE FAILED");
         return;
     }
 
-    setStatus("CORE / WAITING FOR HELLO");
+    if (isHello)
+        setStatus("CORE / WAITING FOR HELLO");
 }
 
 // ==========================================
-// RECIBIR RESPUESTA
+// LEER RESPUESTA IPC
 // ==========================================
 
 void CoreClient::readIncoming()
@@ -159,11 +230,11 @@ void CoreClient::readIncoming()
     m_buffer.append(m_socket.readAll());
 
     if (m_buffer.size() > MaxMessageSize + 4) {
-        fail("CORE / RESPONSE TOO LARGE");
+        fail("RESPONSE TOO LARGE");
         return;
     }
 
-    // Leer la cabecera cuando haya 4 bytes.
+    // Primero recibimos 4 bytes de cabecera.
     if (m_expectedSize == 0) {
         if (m_buffer.size() < 4)
             return;
@@ -183,12 +254,11 @@ void CoreClient::readIncoming()
 
         if (m_expectedSize == 0 ||
             m_expectedSize > MaxMessageSize) {
-            fail("CORE / INVALID FRAME SIZE");
+            fail("INVALID FRAME SIZE");
             return;
         }
     }
 
-    // Esperar hasta recibir el JSON completo.
     if (m_buffer.size() <
         static_cast<qsizetype>(m_expectedSize)) {
         return;
@@ -201,67 +271,138 @@ void CoreClient::readIncoming()
 
     const QJsonDocument document =
         QJsonDocument::fromJson(
-            payload, &parseError
+            payload,
+            &parseError
         );
 
     if (parseError.error != QJsonParseError::NoError ||
         !document.isObject()) {
-        fail("CORE / INVALID JSON RESPONSE");
+        fail("INVALID JSON");
         return;
     }
 
-    const QJsonObject response = document.object();
+    processResponse(document.object());
+}
+
+// ==========================================
+// INTERPRETAR RESPUESTA
+// ==========================================
+
+void CoreClient::processResponse(
+    const QJsonObject &response)
+{
+    const bool isHello =
+        m_operation == Operation::Hello;
+
+    const QString expectedId = isHello
+        ? "studio-hello-001"
+        : "studio-probe-001";
 
     if (response.value("type").toString() != "response" ||
         response.value("protocol").toInt(-1) != 1 ||
-        response.value("id").toString() != "studio-hello-001") {
-        fail("CORE / INVALID RESPONSE HEADER");
+        response.value("id").toString() != expectedId) {
+        fail("INVALID RESPONSE HEADER");
         return;
     }
 
     if (response.contains("error")) {
-        const QJsonObject error =
-            response.value("error").toObject();
+        const QString code =
+            response.value("error")
+                .toObject()
+                .value("code")
+                .toString();
 
-        fail("CORE / ERROR " +
-             error.value("code").toString());
+        fail("IPC ERROR / " + code);
         return;
     }
 
     const QJsonObject result =
         response.value("result").toObject();
 
-    const QString version =
-        result.value("version").toString();
+    if (isHello) {
+        const QString version =
+            result.value("version").toString();
 
-    if (result.value("name").toString() != "LazyRixa Core" ||
-        result.value("protocol").toInt(-1) != 1 ||
-        version.isEmpty()) {
-        fail("CORE / INVALID HELLO RESULT");
+        if (result.value("name").toString()
+                != "LazyRixa Core" ||
+            result.value("protocol").toInt(-1) != 1 ||
+            version.isEmpty()) {
+            fail("INVALID HELLO RESULT");
+            return;
+        }
+
+        m_waiting = false;
+        m_timeout.stop();
+        m_operation = Operation::None;
+
+        setVersion(version);
+        setReady(true);
+        setStatus("CORE / READY v" + version);
+
+        m_socket.disconnectFromServer();
+
+        // Core admite una solicitud por conexión.
+        // Abrimos otra para consultar Hyprland.
+        QTimer::singleShot(0, this, [this]() {
+            if (m_ready)
+                probeSystem();
+        });
+
         return;
     }
 
-    // Handshake validado.
+    // Resultado de system.probe
+    if (result.value("adapter").toString() != "hyprland" ||
+        result.value("status").toString().isEmpty()) {
+        fail("INVALID PROBE RESULT");
+        return;
+    }
+
+    m_hyprlandVersion =
+        result.value("version").toString("—");
+
+    m_configFormat =
+        result.value("config_format").toString("unknown");
+
+    m_hyprlandActive =
+        result.value("active").toBool(false);
+
+    const QString probeState =
+        result.value("status").toString();
+
     m_waiting = false;
+    m_timeout.stop();
+    m_operation = Operation::None;
 
-    setVersion(version);
-    setReady(true);
-    setStatus("CORE / READY v" + version);
+    setSystemStatus(
+        probeState == "detected"
+            ? "SYSTEM / DETECTED"
+            : "SYSTEM / " + probeState.toUpper()
+    );
 
-    // Core v0.1 procesa una petición por conexión.
+    emit systemInfoChanged();
+
     m_socket.disconnectFromServer();
 }
 
 // ==========================================
-// MANEJO DE ERRORES
+// ERRORES IPC
 // ==========================================
 
 void CoreClient::fail(const QString &message)
 {
-    m_waiting = false;
+    const Operation failedOperation = m_operation;
 
-    setReady(false);
-    setStatus(message);
+    m_waiting = false;
+    m_timeout.stop();
+    m_operation = Operation::None;
 
     m_socket.abort();
+
+    if (failedOperation == Operation::Hello) {
+        setReady(false);
+        setStatus("CORE / " + message);
+    } else {
+        setSystemStatus("SYSTEM / " + message);
+    }
 }

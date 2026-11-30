@@ -1,3 +1,4 @@
+
 import QtQuick
 import QtQuick.Window
 import LazyRixa
@@ -50,29 +51,53 @@ Window {
     }
 
     // ======================================
-    // ESTADO DE LA CONEXION IPC
+    // ESTADO DE CORE Y HYPRLAND
     // ======================================
 
-    Text {
+    Column {
         anchors.top: parent.top
         anchors.right: parent.right
 
-        anchors.topMargin: 28
+        anchors.topMargin: 25
         anchors.rightMargin: 30
 
+        spacing: 6
         z: 10
 
-        text: coreClient.status
+        Text {
+            anchors.right: parent.right
 
-        color: coreClient.ready
-            ? theme.foreground
-            : theme.accent
+            text: coreClient.status
 
-        font.family: theme.fontFamily
-        font.pixelSize: 12
+            color: coreClient.ready
+                ? theme.foreground
+                : theme.accent
+
+            font.family: theme.fontFamily
+            font.pixelSize: 12
+        }
+
+        Text {
+            anchors.right: parent.right
+
+            text: coreClient.systemStatus === "SYSTEM / DETECTED"
+                ? "HYPRLAND / "
+                    + coreClient.hyprlandVersion
+                    + " / "
+                    + coreClient.configFormat.toUpperCase()
+                : coreClient.systemStatus
+
+            color: theme.accent
+
+            font.family: theme.fontFamily
+            font.pixelSize: 12
+        }
     }
 
-    // Iniciar comunicacion cuando abra Studio.
+    // ======================================
+    // INICIAR IPC
+    // ======================================
+
     Component.onCompleted: {
         coreClient.connectToCore()
     }

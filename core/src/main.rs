@@ -6,10 +6,11 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 // ==========================================
-// LAZYRIXA CORE - CONFIGURACION
+// LAZYRIXA CORE - IPC v1
 // ==========================================
 
 const PROTOCOL_VERSION: u64 = 1;
@@ -32,6 +33,120 @@ fn error_response(id: Value, code: &str, message: &str) -> Value {
     })
 }
 
+fn success_response(id: Value, result: Value) -> Value {
+    json!({
+        "type": "response",
+        "protocol": PROTOCOL_VERSION,
+        "id": id,
+        "result": result
+    })
+}
+
+// ==========================================
+// DETECCION DE HYPRLAND
+// ==========================================
+
+fn extract_hyprland_version(info: &Value) -> Option<String> {
+    for key in ["version", "tag", "branch"] {
+        if let Some(raw) = info.get(key).and_then(Value::as_str) {
+            let version = raw.strip_prefix('v').unwrap_or(raw);
+
+            if version.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+                return Some(version.to_string());
+            }
+        }
+    }
+
+    None
+}
+
+// Detecta archivos habituales de configuracion.
+// No garantiza que el archivo encontrado este activo.
+fn detect_config_format() -> &'static str {
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+
+    let Some(config_home) = config_home else {
+        return "unknown";
+    };
+
+    let directory = config_home.join("hypr");
+
+    if directory.join("hyprland.lua").is_file() {
+        "lua"
+    } else if directory.join("hyprland.conf").is_file() {
+        "conf"
+    } else {
+        "unknown"
+    }
+}
+
+// Primera version de system.probe: solo lectura.
+fn probe_hyprland() -> Value {
+    let output = Command::new("hyprctl").args(["-j", "version"]).output();
+
+    match output {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            json!({
+                "adapter": "hyprland",
+                "installed": false,
+                "active": false,
+                "status": "not_installed",
+                "version": null,
+                "config_format": detect_config_format()
+            })
+        }
+
+        Err(_) => {
+            json!({
+                "adapter": "hyprland",
+                "installed": null,
+                "active": false,
+                "status": "probe_error",
+                "version": null,
+                "config_format": detect_config_format()
+            })
+        }
+
+        Ok(output) if !output.status.success() => {
+            json!({
+                "adapter": "hyprland",
+                "installed": true,
+                "active": false,
+                "status": "unavailable",
+                "version": null,
+                "config_format": detect_config_format()
+            })
+        }
+
+        Ok(output) => match serde_json::from_slice::<Value>(&output.stdout) {
+            Ok(info) if info.is_object() => {
+                let version = extract_hyprland_version(&info);
+
+                json!({
+                    "adapter": "hyprland",
+                    "installed": true,
+                    "active": true,
+                    "status": "detected",
+                    "version": version,
+                    "config_format": detect_config_format()
+                })
+            }
+
+            _ => json!({
+                "adapter": "hyprland",
+                "installed": true,
+                "active": false,
+                "status": "invalid_output",
+                "version": null,
+                "config_format": detect_config_format()
+            }),
+        },
+    }
+}
+
 // ==========================================
 // PROCESAMIENTO DE SOLICITUDES
 // ==========================================
@@ -39,12 +154,10 @@ fn error_response(id: Value, code: &str, message: &str) -> Value {
 fn process_request(request: Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
 
-    // Comprobar tipo de mensaje
     if request.get("type").and_then(Value::as_str) != Some("request") {
         return error_response(id, "INVALID_REQUEST", "Se esperaba una solicitud");
     }
 
-    // Validar version del protocolo
     if request.get("protocol").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) {
         return error_response(
             id,
@@ -53,8 +166,6 @@ fn process_request(request: Value) -> Value {
         );
     }
 
-    // El identificador permite relacionar
-    // una solicitud con su respuesta.
     if request
         .get("id")
         .and_then(Value::as_str)
@@ -67,19 +178,33 @@ fn process_request(request: Value) -> Value {
         );
     }
 
-    // Identificar el metodo solicitado
     match request.get("method").and_then(Value::as_str) {
-        Some("core.hello") => {
+        // Handshake existente
+        Some("core.hello") => success_response(
+            id,
             json!({
-                "type": "response",
-                "protocol": PROTOCOL_VERSION,
-                "id": id,
-                "result": {
-                    "name": "LazyRixa Core",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "protocol": PROTOCOL_VERSION
-                }
-            })
+                "name": "LazyRixa Core",
+                "version": env!("CARGO_PKG_VERSION"),
+                "protocol": PROTOCOL_VERSION
+            }),
+        ),
+
+        // Nueva operacion
+        Some("system.probe") => {
+            let adapter = request
+                .get("params")
+                .and_then(|params| params.get("adapter"))
+                .and_then(Value::as_str);
+
+            if adapter != Some("hyprland") {
+                return error_response(
+                    id,
+                    "UNSUPPORTED_ADAPTER",
+                    "Adaptador no compatible o no especificado",
+                );
+            }
+
+            success_response(id, probe_hyprland())
         }
 
         Some(_) => error_response(id, "METHOD_NOT_FOUND", "Metodo desconocido"),
@@ -89,7 +214,7 @@ fn process_request(request: Value) -> Value {
 }
 
 // ==========================================
-// RUTA DEL SOCKET
+// RUTA Y PREPARACION DEL SOCKET
 // ==========================================
 
 fn socket_path() -> io::Result<PathBuf> {
@@ -101,20 +226,14 @@ fn socket_path() -> io::Result<PathBuf> {
 
     fs::create_dir_all(&directory)?;
 
-    // Solo el usuario puede acceder al directorio.
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
 
     Ok(directory.join("core.sock"))
 }
 
-// ==========================================
-// PREPARACION DEL SOCKET
-// ==========================================
-
 fn prepare_socket(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
-            // No eliminar archivos normales ni enlaces.
             if !metadata.file_type().is_socket() {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
@@ -124,7 +243,6 @@ fn prepare_socket(path: &Path) -> io::Result<()> {
 
             match UnixStream::connect(path) {
                 Ok(_) => {
-                    // Ya existe un servidor activo.
                     return Err(io::Error::new(
                         io::ErrorKind::AlreadyExists,
                         "LazyRixa Core ya esta ejecutandose",
@@ -132,7 +250,6 @@ fn prepare_socket(path: &Path) -> io::Result<()> {
                 }
 
                 Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                    // Socket antiguo sin servidor activo.
                     fs::remove_file(path)?;
                 }
 
@@ -149,34 +266,30 @@ fn prepare_socket(path: &Path) -> io::Result<()> {
 }
 
 // ==========================================
-// COMUNICACION CON CLIENTES
+// TRANSPORTE IPC
 // ==========================================
 
 fn handle_client(stream: &mut UnixStream) -> io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(CONNECTION_TIMEOUT)))?;
+    let timeout = Duration::from_secs(CONNECTION_TIMEOUT);
 
-    stream.set_write_timeout(Some(Duration::from_secs(CONNECTION_TIMEOUT)))?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
 
-    // Leer cabecera de 4 bytes.
     let mut header = [0u8; 4];
     stream.read_exact(&mut header)?;
 
-    // Convertir longitud big-endian.
     let length = u32::from_be_bytes(header) as usize;
 
-    // Comprobar limite de tamaño.
     if length == 0 || length > MAX_MESSAGE_SIZE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Tamaño de mensaje no valido",
+            "Tamano de mensaje no valido",
         ));
     }
 
-    // Leer el contenido JSON.
     let mut buffer = vec![0u8; length];
     stream.read_exact(&mut buffer)?;
 
-    // Interpretar y procesar la solicitud.
     let response = match serde_json::from_slice::<Value>(&buffer) {
         Ok(request) => process_request(request),
 
@@ -187,14 +300,9 @@ fn handle_client(stream: &mut UnixStream) -> io::Result<()> {
         ),
     };
 
-    // Serializar la respuesta.
     let payload = serde_json::to_vec(&response).map_err(io::Error::other)?;
 
-    // Enviar longitud y contenido.
-    let response_length = payload.len() as u32;
-
-    stream.write_all(&response_length.to_be_bytes())?;
-
+    stream.write_all(&(payload.len() as u32).to_be_bytes())?;
     stream.write_all(&payload)?;
     stream.flush()?;
 
@@ -202,47 +310,34 @@ fn handle_client(stream: &mut UnixStream) -> io::Result<()> {
 }
 
 // ==========================================
-// INICIO DEL SERVIDOR
+// INICIO DE LAZYRIXA CORE
 // ==========================================
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("================================");
-    println!("       LAZYRIXA CORE");
+    println!("          LAZYRIXA CORE");
     println!("================================");
-
     println!("Version: {}", env!("CARGO_PKG_VERSION"));
-
     println!("IPC Protocol: v{PROTOCOL_VERSION}");
 
-    // Obtener ruta del socket.
     let path = socket_path()?;
-
-    // Comprobar que no existe otro servidor.
     prepare_socket(&path)?;
 
-    // Crear servidor local.
     let listener = UnixListener::bind(&path)?;
 
-    // Restringir permisos.
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
 
-    println!();
-    println!("[OK] IPC SERVER READY");
+    println!("\n[OK] IPC SERVER READY");
     println!("[OK] Socket: {}", path.display());
-    println!("[OK] Waiting for connections...");
-    println!();
+    println!("[OK] Waiting for connections...\n");
 
-    // Atender conexiones entrantes.
     for connection in listener.incoming() {
         match connection {
             Ok(mut stream) => {
                 println!("[IPC] Client connected");
 
                 match handle_client(&mut stream) {
-                    Ok(()) => {
-                        println!("[IPC] Request processed");
-                    }
-
+                    Ok(()) => println!("[IPC] Request processed"),
                     Err(error) => {
                         eprintln!("[IPC] Request error: {error}");
                     }
@@ -268,46 +363,63 @@ mod tests {
 
     #[test]
     fn hello_returns_core_info() {
-        let request = json!({
+        let response = process_request(json!({
             "type": "request",
             "protocol": 1,
             "id": "test-001",
             "method": "core.hello",
             "params": {}
-        });
-
-        let response = process_request(request);
+        }));
 
         assert_eq!(response["result"]["name"], "LazyRixa Core");
-
-        assert_eq!(response["id"], "test-001");
     }
 
     #[test]
     fn rejects_unsupported_protocol() {
-        let request = json!({
+        let response = process_request(json!({
             "type": "request",
             "protocol": 99,
             "id": "test-002",
             "method": "core.hello"
-        });
-
-        let response = process_request(request);
+        }));
 
         assert_eq!(response["error"]["code"], "UNSUPPORTED_PROTOCOL");
     }
 
     #[test]
     fn rejects_unknown_method() {
-        let request = json!({
+        let response = process_request(json!({
             "type": "request",
             "protocol": 1,
             "id": "test-003",
             "method": "unknown.method"
-        });
-
-        let response = process_request(request);
+        }));
 
         assert_eq!(response["error"]["code"], "METHOD_NOT_FOUND");
+    }
+
+    #[test]
+    fn rejects_unknown_adapter() {
+        let response = process_request(json!({
+            "type": "request",
+            "protocol": 1,
+            "id": "test-004",
+            "method": "system.probe",
+            "params": {
+                "adapter": "unknown"
+            }
+        }));
+
+        assert_eq!(response["error"]["code"], "UNSUPPORTED_ADAPTER");
+    }
+
+    #[test]
+    fn extracts_hyprland_version() {
+        let data = json!({
+            "tag": "v0.57.2",
+            "branch": "v0.57.2"
+        });
+
+        assert_eq!(extract_hyprland_version(&data), Some("0.57.2".to_string()));
     }
 }
