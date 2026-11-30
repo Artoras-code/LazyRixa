@@ -2,6 +2,8 @@ use serde_json::{Value, json};
 
 use crate::projects::catalog::{self, CatalogueIssue};
 
+use crate::projects::files::{self, RiceFileIssue};
+
 use crate::projects::manager::{self, ProjectError};
 
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -52,6 +54,48 @@ fn catalogue_failure(id: Value, issue: CatalogueIssue) -> Value {
             "No se pudo acceder al almacenamiento",
         ),
     }
+}
+
+fn rice_file_failure(id: Value, issue: RiceFileIssue) -> Value {
+    let (code, message) = match issue {
+        RiceFileIssue::InvalidId => ("INVALID_PROJECT_ID", "Identificador de proyecto no valido"),
+
+        RiceFileIssue::MissingProject => ("PROJECT_NOT_FOUND", "No se encontro el proyecto"),
+
+        RiceFileIssue::CorruptProject => {
+            ("PROJECT_CORRUPT", "Los datos del proyecto no son validos")
+        }
+
+        RiceFileIssue::InvalidName => ("INVALID_FILE_NAME", "Nombre de archivo no permitido"),
+
+        RiceFileIssue::MissingFile => (
+            "PROJECT_FILE_NOT_FOUND",
+            "El archivo no existe en el proyecto",
+        ),
+
+        RiceFileIssue::MissingSource => (
+            "SOURCE_CONFIG_NOT_FOUND",
+            "No se encontro una configuracion de Hyprland",
+        ),
+
+        RiceFileIssue::AlreadyImported => ("PROJECT_FILE_EXISTS", "El archivo ya fue importado"),
+
+        RiceFileIssue::InvalidFile => (
+            "INVALID_PROJECT_FILE",
+            "El archivo no es un archivo regular",
+        ),
+
+        RiceFileIssue::TooLarge => ("FILE_TOO_LARGE", "El archivo supera el limite permitido"),
+
+        RiceFileIssue::NotText => ("FILE_NOT_UTF8", "El archivo no contiene texto UTF-8 valido"),
+
+        RiceFileIssue::Storage => (
+            "PROJECT_STORAGE_ERROR",
+            "Error al acceder al almacenamiento",
+        ),
+    };
+
+    error_response(id, code, message)
 }
 
 pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
@@ -168,6 +212,75 @@ pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
             }
         }
 
+        Some("project.import") => {
+            let project_id = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str);
+
+            let Some(project_id) = project_id else {
+                return error_response(
+                    id,
+                    "INVALID_PROJECT_ID",
+                    "Falta el identificador del proyecto",
+                );
+            };
+
+            match files::harvest_live_config(project_id) {
+                Ok(result) => success_response(id, result),
+                Err(issue) => rice_file_failure(id, issue),
+            }
+        }
+
+        Some("project.files") => {
+            let project_id = request
+                .get("params")
+                .and_then(|params| params.get("id"))
+                .and_then(Value::as_str);
+
+            let Some(project_id) = project_id else {
+                return error_response(
+                    id,
+                    "INVALID_PROJECT_ID",
+                    "Falta el identificador del proyecto",
+                );
+            };
+
+            match files::inventory_rice_files(project_id) {
+                Ok(result) => success_response(id, result),
+                Err(issue) => rice_file_failure(id, issue),
+            }
+        }
+
+        Some("project.read") => {
+            let params = request.get("params");
+
+            let project_id = params
+                .and_then(|value| value.get("id"))
+                .and_then(Value::as_str);
+
+            let filename = params
+                .and_then(|value| value.get("file"))
+                .and_then(Value::as_str);
+
+            let Some(project_id) = project_id else {
+                return error_response(
+                    id,
+                    "INVALID_PROJECT_ID",
+                    "Falta el identificador del proyecto",
+                );
+            };
+
+            let Some(filename) = filename else {
+                return error_response(id, "INVALID_FILE_NAME", "Falta el nombre del archivo");
+            };
+
+            match files::unfold_rice_file(project_id, filename) {
+                Ok(result) => success_response(id, result),
+                Err(issue) => rice_file_failure(id, issue),
+            }
+        }
+
         Some(_) => error_response(id, "METHOD_NOT_FOUND", "Metodo desconocido"),
 
         None => error_response(id, "INVALID_REQUEST", "Falta el metodo de la solicitud"),
@@ -189,18 +302,22 @@ mod tests {
         })
     }
 
-    #[test]
-    fn hello_returns_core_info() {
-        let response = process_request(
+    fn query(method: &str, params: Value) -> Value {
+        process_request(
             json!({
                 "type": "request",
                 "protocol": 1,
-                "id": "test-001",
-                "method": "core.hello",
-                "params": {}
+                "id": "test",
+                "method": method,
+                "params": params
             }),
             mock_probe,
-        );
+        )
+    }
+
+    #[test]
+    fn hello_returns_core_info() {
+        let response = query("core.hello", json!({}));
 
         assert_eq!(response["result"]["name"], "LazyRixa Core");
     }
@@ -211,7 +328,7 @@ mod tests {
             json!({
                 "type": "request",
                 "protocol": 99,
-                "id": "test-002",
+                "id": "test",
                 "method": "core.hello"
             }),
             mock_probe,
@@ -222,104 +339,56 @@ mod tests {
 
     #[test]
     fn rejects_unknown_method() {
-        let response = process_request(
-            json!({
-                "type": "request",
-                "protocol": 1,
-                "id": "test-003",
-                "method": "unknown.method"
-            }),
-            mock_probe,
-        );
+        let response = query("unknown.method", json!({}));
 
         assert_eq!(response["error"]["code"], "METHOD_NOT_FOUND");
     }
 
     #[test]
     fn rejects_unknown_adapter() {
-        let response = process_request(
-            json!({
-                "type": "request",
-                "protocol": 1,
-                "id": "test-004",
-                "method": "system.probe",
-                "params": {
-                    "adapter": "unknown"
-                }
-            }),
-            mock_probe,
-        );
+        let response = query("system.probe", json!({"adapter": "unknown"}));
 
         assert_eq!(response["error"]["code"], "UNSUPPORTED_ADAPTER");
     }
 
     #[test]
     fn probe_returns_system_information() {
-        let response = process_request(
-            json!({
-                "type": "request",
-                "protocol": 1,
-                "id": "test-005",
-                "method": "system.probe",
-                "params": {
-                    "adapter": "hyprland"
-                }
-            }),
-            mock_probe,
-        );
+        let response = query("system.probe", json!({"adapter": "hyprland"}));
 
         assert_eq!(response["result"]["version"], "0.57.2");
     }
 
     #[test]
     fn rejects_invalid_project_name() {
-        let response = process_request(
-            json!({
-                "type": "request",
-                "protocol": 1,
-                "id": "test-006",
-                "method": "project.create",
-                "params": {
-                    "name": "../hypr"
-                }
-            }),
-            mock_probe,
-        );
+        let response = query("project.create", json!({"name": "../hypr"}));
 
         assert_eq!(response["error"]["code"], "INVALID_PROJECT_NAME");
     }
 
     #[test]
     fn rejects_missing_project_id() {
-        let response = process_request(
-            json!({
-                "type": "request",
-                "protocol": 1,
-                "id": "test-007",
-                "method": "project.open",
-                "params": {}
-            }),
-            mock_probe,
-        );
+        let response = query("project.open", json!({}));
 
         assert_eq!(response["error"]["code"], "INVALID_PROJECT_ID");
     }
 
     #[test]
     fn rejects_unsafe_project_id() {
-        let response = process_request(
-            json!({
-                "type": "request",
-                "protocol": 1,
-                "id": "test-008",
-                "method": "project.open",
-                "params": {
-                    "id": "../hypr"
-                }
-            }),
-            mock_probe,
-        );
+        let response = query("project.open", json!({"id": "../hypr"}));
 
         assert_eq!(response["error"]["code"], "INVALID_PROJECT_ID");
+    }
+
+    #[test]
+    fn rejects_unsafe_file_read() {
+        let response = query(
+            "project.read",
+            json!({
+                "id": "rice-studio-1",
+                "file": "../../.ssh/id_rsa"
+            }),
+        );
+
+        assert_eq!(response["error"]["code"], "INVALID_FILE_NAME");
     }
 }

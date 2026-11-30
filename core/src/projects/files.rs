@@ -1,0 +1,259 @@
+use serde_json::{Value, json};
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use crate::projects::catalog::{self, CatalogueIssue};
+use crate::system::detector;
+
+const MAX_RICE_BYTES: usize = 256 * 1024;
+
+const SUPPORTED_FILES: [&str; 2] = ["hyprland.lua", "hyprland.conf"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RiceFileIssue {
+    InvalidId,
+    MissingProject,
+    CorruptProject,
+    InvalidName,
+    MissingFile,
+    MissingSource,
+    AlreadyImported,
+    InvalidFile,
+    TooLarge,
+    NotText,
+    Storage,
+}
+
+fn translate_catalogue_issue(issue: CatalogueIssue) -> RiceFileIssue {
+    match issue {
+        CatalogueIssue::InvalidId => RiceFileIssue::InvalidId,
+        CatalogueIssue::Missing => RiceFileIssue::MissingProject,
+        CatalogueIssue::Corrupt => RiceFileIssue::CorruptProject,
+        CatalogueIssue::Storage => RiceFileIssue::Storage,
+    }
+}
+
+fn guard_rice_filename(filename: &str) -> Result<(), RiceFileIssue> {
+    if SUPPORTED_FILES.contains(&filename) {
+        Ok(())
+    } else {
+        Err(RiceFileIssue::InvalidName)
+    }
+}
+
+fn locate_rice_shelf(project_id: &str) -> Result<PathBuf, RiceFileIssue> {
+    let project = catalog::awaken_rice(project_id).map_err(translate_catalogue_issue)?;
+
+    let path = project
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or(RiceFileIssue::CorruptProject)?;
+
+    Ok(PathBuf::from(path).join("rice"))
+}
+
+fn validate_rice_text(contents: &[u8]) -> Result<(), RiceFileIssue> {
+    if contents.len() > MAX_RICE_BYTES {
+        return Err(RiceFileIssue::TooLarge);
+    }
+
+    if std::str::from_utf8(contents).is_err() {
+        return Err(RiceFileIssue::NotText);
+    }
+
+    Ok(())
+}
+
+fn retrieve_rice_text(path: &Path) -> Result<String, RiceFileIssue> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            RiceFileIssue::MissingFile
+        } else {
+            RiceFileIssue::Storage
+        }
+    })?;
+
+    if !metadata.file_type().is_file() {
+        return Err(RiceFileIssue::InvalidFile);
+    }
+
+    if metadata.len() > MAX_RICE_BYTES as u64 {
+        return Err(RiceFileIssue::TooLarge);
+    }
+
+    let contents = fs::read(path).map_err(|_| RiceFileIssue::Storage)?;
+
+    validate_rice_text(&contents)?;
+
+    String::from_utf8(contents).map_err(|_| RiceFileIssue::NotText)
+}
+
+fn discover_live_seed() -> Result<(PathBuf, &'static str), RiceFileIssue> {
+    let config_dir = detector::config_directory("hypr").ok_or(RiceFileIssue::Storage)?;
+
+    for filename in SUPPORTED_FILES {
+        let candidate = config_dir.join(filename);
+
+        match fs::metadata(&candidate) {
+            Ok(metadata) if metadata.is_file() => {
+                return Ok((candidate, filename));
+            }
+
+            Ok(_) => {
+                return Err(RiceFileIssue::InvalidFile);
+            }
+
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                continue;
+            }
+
+            Err(_) => {
+                return Err(RiceFileIssue::Storage);
+            }
+        }
+    }
+
+    Err(RiceFileIssue::MissingSource)
+}
+
+pub fn harvest_live_config(project_id: &str) -> Result<Value, RiceFileIssue> {
+    let shelf = locate_rice_shelf(project_id)?;
+    let (source, filename) = discover_live_seed()?;
+
+    let metadata = fs::metadata(&source).map_err(|_| RiceFileIssue::Storage)?;
+
+    if metadata.len() > MAX_RICE_BYTES as u64 {
+        return Err(RiceFileIssue::TooLarge);
+    }
+
+    let contents = fs::read(&source).map_err(|_| RiceFileIssue::Storage)?;
+
+    validate_rice_text(&contents)?;
+
+    let destination = shelf.join(filename);
+
+    let mut output = match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&destination)
+    {
+        Ok(file) => file,
+
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(RiceFileIssue::AlreadyImported);
+        }
+
+        Err(_) => {
+            return Err(RiceFileIssue::Storage);
+        }
+    };
+
+    if output
+        .write_all(&contents)
+        .and_then(|_| output.sync_all())
+        .is_err()
+    {
+        drop(output);
+        let _ = fs::remove_file(&destination);
+
+        return Err(RiceFileIssue::Storage);
+    }
+
+    Ok(json!({
+        "id": project_id,
+        "file": filename,
+        "source": source.to_string_lossy(),
+        "path": destination.to_string_lossy(),
+        "bytes": contents.len(),
+        "status": "imported"
+    }))
+}
+
+pub fn inventory_rice_files(project_id: &str) -> Result<Value, RiceFileIssue> {
+    let shelf = locate_rice_shelf(project_id)?;
+    let mut files = Vec::new();
+
+    for filename in SUPPORTED_FILES {
+        let path = shelf.join(filename);
+
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                files.push(json!({
+                    "name": filename,
+                    "bytes": metadata.len()
+                }));
+            }
+
+            Ok(_) => {}
+
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+
+            Err(_) => {
+                return Err(RiceFileIssue::Storage);
+            }
+        }
+    }
+
+    Ok(json!({
+        "id": project_id,
+        "count": files.len(),
+        "files": files
+    }))
+}
+
+pub fn unfold_rice_file(project_id: &str, filename: &str) -> Result<Value, RiceFileIssue> {
+    guard_rice_filename(filename)?;
+
+    let shelf = locate_rice_shelf(project_id)?;
+    let path = shelf.join(filename);
+
+    let contents = retrieve_rice_text(&path)?;
+
+    Ok(json!({
+        "id": project_id,
+        "file": filename,
+        "content": contents,
+        "bytes": contents.len(),
+        "status": "read"
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_supported_rice_files() {
+        assert!(guard_rice_filename("hyprland.lua").is_ok());
+        assert!(guard_rice_filename("hyprland.conf").is_ok());
+    }
+
+    #[test]
+    fn rejects_unsafe_rice_filenames() {
+        assert_eq!(
+            guard_rice_filename("../hyprland.lua"),
+            Err(RiceFileIssue::InvalidName)
+        );
+
+        assert_eq!(
+            guard_rice_filename("/etc/passwd"),
+            Err(RiceFileIssue::InvalidName)
+        );
+    }
+
+    #[test]
+    fn rejects_non_text_or_oversized_files() {
+        assert_eq!(
+            validate_rice_text(&[0xFF, 0xFE]),
+            Err(RiceFileIssue::NotText)
+        );
+
+        let oversized = vec![b'a'; MAX_RICE_BYTES + 1];
+
+        assert_eq!(validate_rice_text(&oversized), Err(RiceFileIssue::TooLarge));
+    }
+}
