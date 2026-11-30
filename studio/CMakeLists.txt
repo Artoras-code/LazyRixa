@@ -69,6 +69,11 @@ set_source_files_properties(
     PROPERTIES QT_RESOURCE_ALIAS MyRicesPage.qml
 )
 
+set_source_files_properties(
+    qml/Pages/RiceWorkspace.qml
+    PROPERTIES QT_RESOURCE_ALIAS RiceWorkspace.qml
+)
+
 qt_add_qml_module(lazyrixa-studio
     URI LazyRixa
     VERSION 1.0
@@ -83,6 +88,7 @@ qt_add_qml_module(lazyrixa-studio
         qml/Components/CreateRiceDialog.qml
         qml/Pages/WelcomePage.qml
         qml/Pages/MyRicesPage.qml
+        qml/Pages/RiceWorkspace.qml
 )
 
 target_link_libraries(lazyrixa-studio

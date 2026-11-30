@@ -22,12 +22,19 @@ Window {
     color: theme.background
 
     property string statusMessage: "SYSTEM READY"
+
     property bool systemInfoVisible: false
     property bool createRiceVisible: false
     property bool myRicesVisible: false
+    property bool workspaceVisible: false
+
+    property string workspaceRiceName: ""
+    property string workspaceRicePath: ""
 
     WelcomePage {
         anchors.fill: parent
+
+        visible: !window.workspaceVisible
 
         tokens: theme
         statusMessage: window.statusMessage
@@ -64,13 +71,21 @@ Window {
         target: riceVaultClient
 
         function onRiceAwakened(name, path) {
+            window.workspaceRiceName = name
+            window.workspaceRicePath = path
+
             window.statusMessage =
                 "RICE / " + name.toUpperCase() + " / LOADED"
+
+            window.myRicesVisible = false
+            window.workspaceVisible = true
         }
     }
 
     Column {
         width: 300
+
+        visible: !window.workspaceVisible
 
         anchors.top: parent.top
         anchors.right: parent.right
@@ -257,6 +272,22 @@ Window {
                 window.myRicesVisible = false
                 window.createRiceVisible = true
             }
+        }
+    }
+
+    RiceWorkspace {
+        anchors.fill: parent
+
+        visible: window.workspaceVisible
+        z: 50
+
+        tokens: theme
+        riceName: window.workspaceRiceName
+        ricePath: window.workspaceRicePath
+
+        onBackRequested: {
+            window.workspaceVisible = false
+            window.myRicesVisible = true
         }
     }
 
