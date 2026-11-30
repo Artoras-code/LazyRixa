@@ -84,6 +84,15 @@ void RiceFileClient::setContent(const QString &value)
     emit contentChanged();
 }
 
+void RiceFileClient::setExportPath(const QString &value)
+{
+    if (m_exportPath == value)
+        return;
+
+    m_exportPath = value;
+    emit exportPathChanged();
+}
+
 void RiceFileClient::enterRice(const QString &id)
 {
     m_timeout.stop();
@@ -97,6 +106,8 @@ void RiceFileClient::enterRice(const QString &id)
     m_afterInventory.clear();
     m_pendingRevision.clear();
     m_pendingContent.clear();
+
+    setExportPath("");
 
     if (m_projectId != id) {
         m_projectId = id;
@@ -189,6 +200,25 @@ void RiceFileClient::sealRiceChanges(const QString &edited)
     sparkShelfQuery(Operation::Save);
 }
 
+void RiceFileClient::shipRiceSnapshot()
+{
+    if (m_busy)
+        return;
+
+    if (m_projectId.isEmpty()) {
+        setShelfStatus("ERROR / NO PROJECT");
+        return;
+    }
+
+    if (m_files.isEmpty()) {
+        setShelfStatus("ERROR / NO FILES TO EXPORT");
+        return;
+    }
+
+    setShelfStatus("EXPORT / CREATING SNAPSHOT");
+    sparkShelfQuery(Operation::Export);
+}
+
 void RiceFileClient::sparkShelfQuery(Operation operation)
 {
     m_timeout.stop();
@@ -249,6 +279,11 @@ void RiceFileClient::encodeShelfRequest()
         params.insert("file", m_requestedFile);
         params.insert("expected", m_pendingRevision);
         params.insert("content", m_pendingContent);
+        break;
+
+    case Operation::Export:
+        method = "project.export";
+        id = "studio-export-001";
         break;
 
     case Operation::None:
@@ -390,6 +425,10 @@ void RiceFileClient::decodeShelfReply(
 
     case Operation::Save:
         expectedId = "studio-save-001";
+        break;
+
+    case Operation::Export:
+        expectedId = "studio-export-001";
         break;
 
     case Operation::None:
@@ -599,5 +638,36 @@ void RiceFileClient::decodeShelfReply(
         m_pendingContent.clear();
 
         emit riceSaved(filename);
+        return;
+    }
+
+    if (m_operation == Operation::Export) {
+        const QString path =
+            result.value("path").toString();
+
+        const int count =
+            result.value("count").toInt(-1);
+
+        const QJsonValue filenames =
+            result.value("files");
+
+        if (result.value("status").toString() != "exported" ||
+            path.isEmpty() ||
+            !filenames.isArray() ||
+            count <= 0 ||
+            filenames.toArray().size() != count) {
+            signalShelfFault("INVALID EXPORT RESULT");
+            return;
+        }
+
+        finishShelfQuery();
+
+        setExportPath(path);
+
+        setShelfStatus(
+            QString("EXPORT / %1 FILE(S) READY").arg(count)
+        );
+
+        emit riceExported(path);
     }
 }

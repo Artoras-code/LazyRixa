@@ -13,6 +13,7 @@ Item {
 
     property bool dirty: root.client.selectedFile.length > 0
                          && codeText.text !== root.client.content
+
     property bool confirmDiscardVisible: false
     property string pendingAction: ""
     property string pendingFilename: ""
@@ -41,15 +42,19 @@ Item {
         case "back":
             root.backRequested()
             break
+
         case "exit":
             root.exitRequested()
             break
+
         case "read":
             root.client.unfoldFile(filename)
             break
+
         case "refresh":
             root.client.refreshShelf()
             break
+
         case "import":
             root.client.harvestConfig()
             break
@@ -105,7 +110,9 @@ Item {
 
     Shortcut {
         sequences: ["Ctrl+S"]
-        enabled: root.visible && root.dirty
+
+        enabled: root.visible
+                 && root.dirty
                  && !root.client.busy
                  && !root.confirmDiscardVisible
 
@@ -126,6 +133,7 @@ Item {
         anchors.margins: 18
 
         height: 74
+
         color: root.tokens.surface
         border.color: root.tokens.secondary
         border.width: 2
@@ -138,6 +146,7 @@ Item {
             PixelButton {
                 width: 155
                 height: 42
+
                 anchors.verticalCenter: parent.verticalCenter
 
                 tokens: root.tokens
@@ -152,11 +161,13 @@ Item {
 
             Column {
                 width: parent.width - 171
+
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 6
 
                 Text {
                     width: parent.width
+
                     text: "LAZYRIXA / WORKSPACE"
 
                     color: root.tokens.accent
@@ -167,6 +178,7 @@ Item {
 
                 Text {
                     width: parent.width
+
                     text: root.riceName.toUpperCase()
 
                     color: root.tokens.foreground
@@ -187,6 +199,7 @@ Item {
         anchors.margins: 18
 
         height: 36
+
         color: root.tokens.surface
         border.color: root.tokens.secondary
         border.width: 1
@@ -198,6 +211,7 @@ Item {
 
             Text {
                 width: Math.min(190, parent.width * 0.35)
+
                 text: root.dirty
                     ? "FILE / MODIFIED"
                     : root.client.status
@@ -210,6 +224,7 @@ Item {
 
             Text {
                 width: Math.max(0, parent.width - 202)
+
                 text: root.ricePath
 
                 color: root.tokens.foreground
@@ -244,11 +259,14 @@ Item {
             )
 
             height: parent.height
+
             color: root.tokens.surface
             border.color: root.tokens.secondary
             border.width: 2
 
             Flickable {
+                id: explorerViewport
+
                 anchors.fill: parent
                 anchors.margins: 14
 
@@ -258,7 +276,8 @@ Item {
 
                 Column {
                     id: explorerItems
-                    width: parent.width
+
+                    width: explorerViewport.width
                     spacing: 12
 
                     Text {
@@ -386,6 +405,58 @@ Item {
                             root.proposeTransition("refresh", "")
                         }
                     }
+
+                    Rectangle {
+                        width: parent.width
+                        height: 2
+                        color: root.tokens.secondary
+                    }
+
+                    PixelButton {
+                        width: parent.width
+                        height: 42
+
+                        tokens: root.tokens
+                        label: "EXPORT RICE"
+
+                        enabled: !root.client.busy
+                                 && !root.dirty
+                                 && root.client.files.length > 0
+
+                        onActivated: {
+                            root.client.shipRiceSnapshot()
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+
+                        text: root.dirty
+                            ? "SAVE CHANGES BEFORE EXPORT"
+                            : "EXPORT / SAVED SNAPSHOT"
+
+                        color: root.dirty
+                            ? root.tokens.accent
+                            : root.tokens.foreground
+
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                    }
+
+                    Text {
+                        width: parent.width
+
+                        visible: root.client.exportPath.length > 0
+
+                        text: "LAST EXPORT:\n"
+                              + root.client.exportPath
+
+                        color: root.tokens.foreground
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 10
+                        wrapMode: Text.WrapAnywhere
+                    }
                 }
             }
         }
@@ -401,6 +472,7 @@ Item {
             )
 
             height: parent.height
+
             color: root.tokens.surface
             border.color: root.tokens.secondary
             border.width: 2
@@ -440,6 +512,7 @@ Item {
                         height: 36
 
                         tokens: root.tokens
+
                         label: root.client.busy
                             ? "WORKING..."
                             : "SAVE CHANGES"
@@ -450,12 +523,9 @@ Item {
                     }
 
                     Text {
-                        width: Math.max(
-                            0,
-                            parent.width - 182
-                        )
-
+                        width: Math.max(0, parent.width - 182)
                         height: parent.height
+
                         verticalAlignment: Text.AlignVCenter
 
                         text: root.dirty
@@ -533,8 +603,6 @@ Item {
                                       || root.client.selectedFile.length === 0
                                       || root.confirmDiscardVisible
 
-                            selectByMouse: true
-
                             color: root.tokens.foreground
                             selectionColor: root.tokens.secondary
                             selectedTextColor: root.tokens.foreground
@@ -547,11 +615,12 @@ Item {
 
                                 const right = x + cursor.x
                                               + cursor.width
+
                                 const bottom = y + cursor.y
                                                + cursor.height
 
                                 if (right > codeViewport.contentX
-                                        + codeViewport.width) {
+                                            + codeViewport.width) {
                                     codeViewport.contentX =
                                         right - codeViewport.width
                                 } else if (x + cursor.x
@@ -560,7 +629,7 @@ Item {
                                 }
 
                                 if (bottom > codeViewport.contentY
-                                        + codeViewport.height) {
+                                             + codeViewport.height) {
                                     codeViewport.contentY =
                                         bottom - codeViewport.height
                                 } else if (y + cursor.y
@@ -627,7 +696,6 @@ Item {
 
             Text {
                 width: parent.width
-
                 text: "UNSAVED CHANGES"
 
                 color: root.tokens.accent

@@ -18,6 +18,7 @@ class RiceFileClient final : public QObject
     Q_PROPERTY(QString content READ content NOTIFY contentChanged)
     Q_PROPERTY(QString selectedFile READ selectedFile NOTIFY selectedFileChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
+    Q_PROPERTY(QString exportPath READ exportPath NOTIFY exportPathChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
 
 public:
@@ -28,6 +29,7 @@ public:
     QString content() const { return m_content; }
     QString selectedFile() const { return m_selectedFile; }
     QString status() const { return m_status; }
+    QString exportPath() const { return m_exportPath; }
     bool busy() const { return m_busy; }
 
     Q_INVOKABLE void enterRice(const QString &id);
@@ -35,6 +37,7 @@ public:
     Q_INVOKABLE void harvestConfig();
     Q_INVOKABLE void unfoldFile(const QString &filename);
     Q_INVOKABLE void sealRiceChanges(const QString &edited);
+    Q_INVOKABLE void shipRiceSnapshot();
 
 signals:
     void projectIdChanged();
@@ -42,9 +45,11 @@ signals:
     void contentChanged();
     void selectedFileChanged();
     void statusChanged();
+    void exportPathChanged();
     void busyChanged();
 
     void riceSaved(const QString &filename);
+    void riceExported(const QString &path);
 
 private:
     enum class Operation {
@@ -52,7 +57,8 @@ private:
         Inventory,
         Import,
         Read,
-        Save
+        Save,
+        Export
     };
 
     void sparkShelfQuery(Operation operation);
@@ -66,6 +72,7 @@ private:
     void setShelfBusy(bool value);
     void setSelectedFile(const QString &value);
     void setContent(const QString &value);
+    void setExportPath(const QString &value);
 
     QLocalSocket m_socket;
     QTimer m_timeout;
@@ -78,6 +85,7 @@ private:
     QString m_afterInventory;
     QString m_pendingRevision;
     QString m_pendingContent;
+    QString m_exportPath;
     QString m_status = "FILES / NOT LOADED";
 
     QVariantList m_files;
