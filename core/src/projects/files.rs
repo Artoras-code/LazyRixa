@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -11,6 +11,7 @@ use crate::projects::catalog::{self, CatalogueIssue};
 use crate::system::detector;
 
 const MAX_RICE_BYTES: usize = 256 * 1024;
+const O_NOFOLLOW_LINUX: i32 = 0o400000;
 
 const SUPPORTED_FILES: [&str; 2] = ["hyprland.lua", "hyprland.conf"];
 
@@ -71,15 +72,23 @@ fn validate_rice_text(contents: &[u8]) -> Result<(), RiceFileIssue> {
 }
 
 fn retrieve_rice_text(path: &Path) -> Result<String, RiceFileIssue> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            RiceFileIssue::MissingFile
-        } else {
-            RiceFileIssue::Storage
-        }
-    })?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW_LINUX)
+        .open(path)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                RiceFileIssue::MissingFile
+            } else if error.raw_os_error() == Some(40) {
+                RiceFileIssue::InvalidFile
+            } else {
+                RiceFileIssue::Storage
+            }
+        })?;
 
-    if !metadata.file_type().is_file() {
+    let metadata = file.metadata().map_err(|_| RiceFileIssue::Storage)?;
+
+    if !metadata.is_file() {
         return Err(RiceFileIssue::InvalidFile);
     }
 
@@ -87,7 +96,11 @@ fn retrieve_rice_text(path: &Path) -> Result<String, RiceFileIssue> {
         return Err(RiceFileIssue::TooLarge);
     }
 
-    let contents = fs::read(path).map_err(|_| RiceFileIssue::Storage)?;
+    let mut contents = Vec::new();
+
+    file.take((MAX_RICE_BYTES + 1) as u64)
+        .read_to_end(&mut contents)
+        .map_err(|_| RiceFileIssue::Storage)?;
 
     validate_rice_text(&contents)?;
 
@@ -105,13 +118,17 @@ fn discover_live_seed() -> Result<(PathBuf, &'static str), RiceFileIssue> {
                 return Ok((candidate, filename));
             }
 
-            Ok(_) => return Err(RiceFileIssue::InvalidFile),
+            Ok(_) => {
+                return Err(RiceFileIssue::InvalidFile);
+            }
 
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 continue;
             }
 
-            Err(_) => return Err(RiceFileIssue::Storage),
+            Err(_) => {
+                return Err(RiceFileIssue::Storage);
+            }
         }
     }
 
@@ -157,7 +174,9 @@ fn seal_rice_snapshot(destination: &Path, contents: &[u8]) -> Result<(), RiceFil
         .is_err()
     {
         drop(file);
+
         let _ = fs::remove_file(&temporary);
+
         return Err(RiceFileIssue::Storage);
     }
 
@@ -165,6 +184,7 @@ fn seal_rice_snapshot(destination: &Path, contents: &[u8]) -> Result<(), RiceFil
 
     if fs::rename(&temporary, destination).is_err() {
         let _ = fs::remove_file(&temporary);
+
         return Err(RiceFileIssue::Storage);
     }
 
@@ -173,6 +193,7 @@ fn seal_rice_snapshot(destination: &Path, contents: &[u8]) -> Result<(), RiceFil
 
 pub fn harvest_live_config(project_id: &str) -> Result<Value, RiceFileIssue> {
     let shelf = locate_rice_shelf(project_id)?;
+
     let (source, filename) = discover_live_seed()?;
 
     let metadata = fs::metadata(&source).map_err(|_| RiceFileIssue::Storage)?;
@@ -199,7 +220,9 @@ pub fn harvest_live_config(project_id: &str) -> Result<Value, RiceFileIssue> {
             return Err(RiceFileIssue::AlreadyImported);
         }
 
-        Err(_) => return Err(RiceFileIssue::Storage),
+        Err(_) => {
+            return Err(RiceFileIssue::Storage);
+        }
     };
 
     if output
@@ -208,7 +231,9 @@ pub fn harvest_live_config(project_id: &str) -> Result<Value, RiceFileIssue> {
         .is_err()
     {
         drop(output);
+
         let _ = fs::remove_file(&destination);
+
         return Err(RiceFileIssue::Storage);
     }
 
@@ -224,6 +249,7 @@ pub fn harvest_live_config(project_id: &str) -> Result<Value, RiceFileIssue> {
 
 pub fn inventory_rice_files(project_id: &str) -> Result<Value, RiceFileIssue> {
     let shelf = locate_rice_shelf(project_id)?;
+
     let mut files = Vec::new();
 
     for filename in SUPPORTED_FILES {
@@ -241,7 +267,9 @@ pub fn inventory_rice_files(project_id: &str) -> Result<Value, RiceFileIssue> {
 
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
 
-            Err(_) => return Err(RiceFileIssue::Storage),
+            Err(_) => {
+                return Err(RiceFileIssue::Storage);
+            }
         }
     }
 
@@ -256,6 +284,7 @@ pub fn unfold_rice_file(project_id: &str, filename: &str) -> Result<Value, RiceF
     guard_rice_filename(filename)?;
 
     let shelf = locate_rice_shelf(project_id)?;
+
     let contents = retrieve_rice_text(&shelf.join(filename))?;
 
     Ok(json!({
@@ -279,6 +308,7 @@ pub fn seal_rice_revision(
     validate_rice_text(edited.as_bytes())?;
 
     let shelf = locate_rice_shelf(project_id)?;
+
     let destination = shelf.join(filename);
 
     let current = retrieve_rice_text(&destination)?;
@@ -307,6 +337,7 @@ mod tests {
     #[test]
     fn accepts_supported_rice_files() {
         assert!(guard_rice_filename("hyprland.lua").is_ok());
+
         assert!(guard_rice_filename("hyprland.conf").is_ok());
     }
 
@@ -346,5 +377,32 @@ mod tests {
     #[test]
     fn accepts_matching_rice_revision() {
         assert!(guard_rice_revision("original", "original").is_ok());
+    }
+
+    #[test]
+    fn refuses_symlinked_rice_files() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        let directory =
+            std::env::temp_dir().join(format!("lazyrixa-read-test-{}-{nonce}", process::id()));
+
+        fs::create_dir(&directory).unwrap();
+
+        let original = directory.join("original.lua");
+        let shortcut = directory.join("hyprland.lua");
+
+        fs::write(&original, "local test = true\n").unwrap();
+
+        std::os::unix::fs::symlink(&original, &shortcut).unwrap();
+
+        assert_eq!(
+            retrieve_rice_text(&shortcut),
+            Err(RiceFileIssue::InvalidFile)
+        );
+
+        fs::remove_dir_all(directory).unwrap();
     }
 }
