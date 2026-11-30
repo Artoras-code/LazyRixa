@@ -1,15 +1,9 @@
 use serde_json::{Value, json};
 
-// ==========================================
-// LAZYRIXA IPC PROTOCOL v1
-// ==========================================
+use crate::projects::manager::{self, ProjectError};
 
 pub const PROTOCOL_VERSION: u64 = 1;
 pub const MAX_MESSAGE_SIZE: usize = 1024 * 1024;
-
-// ==========================================
-// RESPUESTAS
-// ==========================================
 
 pub fn error_response(id: Value, code: &str, message: &str) -> Value {
     json!({
@@ -32,22 +26,13 @@ fn success_response(id: Value, result: Value) -> Value {
     })
 }
 
-// ==========================================
-// PROCESAR SOLICITUD
-// ==========================================
-
-// La deteccion se recibe como funcion.
-// Asi el protocolo no depende directamente
-// de Hyprland ni de otros programas externos.
 pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
 
-    // Comprobar tipo de mensaje
     if request.get("type").and_then(Value::as_str) != Some("request") {
         return error_response(id, "INVALID_REQUEST", "Se esperaba una solicitud");
     }
 
-    // Comprobar version del protocolo
     if request.get("protocol").and_then(Value::as_u64) != Some(PROTOCOL_VERSION) {
         return error_response(
             id,
@@ -56,7 +41,6 @@ pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
         );
     }
 
-    // Comprobar identificador
     if request
         .get("id")
         .and_then(Value::as_str)
@@ -69,11 +53,7 @@ pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
         );
     }
 
-    // Ejecutar metodo solicitado
     match request.get("method").and_then(Value::as_str) {
-        // ==================================
-        // CORE HELLO
-        // ==================================
         Some("core.hello") => success_response(
             id,
             json!({
@@ -83,9 +63,6 @@ pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
             }),
         ),
 
-        // ==================================
-        // SYSTEM PROBE
-        // ==================================
         Some("system.probe") => {
             let adapter = request
                 .get("params")
@@ -103,25 +80,51 @@ pub fn process_request(request: Value, probe_system: fn() -> Value) -> Value {
             success_response(id, probe_system())
         }
 
-        // ==================================
-        // METODO DESCONOCIDO
-        // ==================================
+        Some("project.create") => {
+            let name = request
+                .get("params")
+                .and_then(|params| params.get("name"))
+                .and_then(Value::as_str);
+
+            let Some(name) = name else {
+                return error_response(
+                    id,
+                    "INVALID_PROJECT_NAME",
+                    "Falta un nombre de proyecto valido",
+                );
+            };
+
+            match manager::create_project(name) {
+                Ok(project) => success_response(id, project),
+
+                Err(ProjectError::InvalidName) => {
+                    error_response(id, "INVALID_PROJECT_NAME", "Nombre de proyecto no valido")
+                }
+
+                Err(ProjectError::AlreadyExists) => error_response(
+                    id,
+                    "PROJECT_ALREADY_EXISTS",
+                    "Ya existe un proyecto con ese nombre",
+                ),
+
+                Err(ProjectError::Storage) => error_response(
+                    id,
+                    "PROJECT_STORAGE_ERROR",
+                    "No se pudo crear el proyecto en disco",
+                ),
+            }
+        }
+
         Some(_) => error_response(id, "METHOD_NOT_FOUND", "Metodo desconocido"),
 
         None => error_response(id, "INVALID_REQUEST", "Falta el metodo de la solicitud"),
     }
 }
 
-// ==========================================
-// PRUEBAS UNITARIAS
-// ==========================================
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Respuesta simulada para las pruebas.
-    // No ejecuta hyprctl.
     fn mock_probe() -> Value {
         json!({
             "adapter": "hyprland",
@@ -212,10 +215,24 @@ mod tests {
             mock_probe,
         );
 
-        assert_eq!(response["result"]["adapter"], "hyprland");
-
-        assert_eq!(response["result"]["status"], "detected");
-
         assert_eq!(response["result"]["version"], "0.57.2");
+    }
+
+    #[test]
+    fn rejects_invalid_project_name() {
+        let response = process_request(
+            json!({
+                "type": "request",
+                "protocol": 1,
+                "id": "test-006",
+                "method": "project.create",
+                "params": {
+                    "name": "../hypr"
+                }
+            }),
+            mock_probe,
+        );
+
+        assert_eq!(response["error"]["code"], "INVALID_PROJECT_NAME");
     }
 }

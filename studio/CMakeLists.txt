@@ -22,10 +22,6 @@ qt_add_executable(lazyrixa-studio
     src/CoreClient.h
 )
 
-# =====================================
-# RECURSOS QML
-# =====================================
-
 set_source_files_properties(
     qml/Main.qml
     PROPERTIES QT_RESOURCE_ALIAS Main.qml
@@ -57,13 +53,14 @@ set_source_files_properties(
 )
 
 set_source_files_properties(
+    qml/Components/CreateRiceDialog.qml
+    PROPERTIES QT_RESOURCE_ALIAS CreateRiceDialog.qml
+)
+
+set_source_files_properties(
     qml/Pages/WelcomePage.qml
     PROPERTIES QT_RESOURCE_ALIAS WelcomePage.qml
 )
-
-# =====================================
-# MODULO LAZYRIXA
-# =====================================
 
 qt_add_qml_module(lazyrixa-studio
     URI LazyRixa
@@ -76,6 +73,7 @@ qt_add_qml_module(lazyrixa-studio
         qml/Components/PixelPanel.qml
         qml/Components/AsciiHeader.qml
         qml/Components/SystemInfo.qml
+        qml/Components/CreateRiceDialog.qml
         qml/Pages/WelcomePage.qml
 )
 

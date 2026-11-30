@@ -15,26 +15,15 @@ Window {
     visible: true
     title: "LazyRixa Studio v0.1.0"
 
-    // =====================================
-    // SISTEMA DE TEMAS
-    // =====================================
-
     Theme {
         id: theme
     }
 
     color: theme.background
 
-    // =====================================
-    // ESTADO DE LA INTERFAZ
-    // =====================================
-
     property string statusMessage: "SYSTEM READY"
     property bool systemInfoVisible: false
-
-    // =====================================
-    // PANTALLA DE BIENVENIDA
-    // =====================================
+    property bool createRiceVisible: false
 
     WelcomePage {
         anchors.fill: parent
@@ -43,6 +32,14 @@ Window {
         statusMessage: window.statusMessage
 
         onActionSelected: function(action) {
+            const selectedAction =
+                String(action).toUpperCase()
+
+            if (selectedAction.includes("CREATE")) {
+                window.createRiceVisible = true
+                return
+            }
+
             window.statusMessage =
                 action + " / NOT IMPLEMENTED YET"
         }
@@ -53,9 +50,14 @@ Window {
         }
     }
 
-    // =====================================
-    // ESTADO DE CORE Y HYPRLAND
-    // =====================================
+    Connections {
+        target: coreClient
+
+        function onRiceForged(name, path) {
+            window.statusMessage =
+                "RICE / " + name.toUpperCase() + " / CREATED"
+        }
+    }
 
     Column {
         width: 300
@@ -101,7 +103,6 @@ Window {
             font.pixelSize: 12
         }
 
-        // BOTON PARA ABRIR SYSTEM INFO
         Item {
             width: parent.width
             height: 42
@@ -122,17 +123,12 @@ Window {
         }
     }
 
-    // =====================================
-    // VENTANA MODAL SYSTEM INFO
-    // =====================================
-
     Item {
         anchors.fill: parent
 
         visible: window.systemInfoVisible
         z: 20
 
-        // Fondo oscurecido
         Rectangle {
             anchors.fill: parent
             color: "#B3292831"
@@ -146,7 +142,6 @@ Window {
             }
         }
 
-        // Panel central
         SystemInfo {
             anchors.centerIn: parent
 
@@ -162,9 +157,40 @@ Window {
         }
     }
 
-    // =====================================
-    // INICIAR IPC
-    // =====================================
+    Item {
+        anchors.fill: parent
+
+        visible: window.createRiceVisible
+        z: 30
+
+        Rectangle {
+            anchors.fill: parent
+            color: "#B3292831"
+
+            MouseArea {
+                anchors.fill: parent
+
+                onClicked: {
+                    if (!coreClient.projectBusy)
+                        window.createRiceVisible = false
+                }
+            }
+        }
+
+        CreateRiceDialog {
+            anchors.centerIn: parent
+
+            width: Math.min(520, parent.width - 48)
+            height: 410
+
+            tokens: theme
+            client: coreClient
+
+            onCloseRequested: {
+                window.createRiceVisible = false
+            }
+        }
+    }
 
     Component.onCompleted: {
         coreClient.connectToCore()

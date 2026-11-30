@@ -10,10 +10,6 @@ constexpr quint32 MaxMessageSize = 1024 * 1024;
 constexpr int TimeoutMs = 5000;
 }
 
-// ==========================================
-// CONSTRUCTOR
-// ==========================================
-
 CoreClient::CoreClient(QObject *parent)
     : QObject(parent)
 {
@@ -34,13 +30,14 @@ CoreClient::CoreClient(QObject *parent)
 
     connect(&m_socket, &QLocalSocket::disconnected,
             this, [this]() {
-        if (m_waiting) {
-            if (m_socket.bytesAvailable() > 0)
-                readIncoming();
+        if (!m_waiting)
+            return;
 
-            if (m_waiting)
-                fail("CONNECTION CLOSED");
-        }
+        if (m_socket.bytesAvailable() > 0)
+            readIncoming();
+
+        if (m_waiting)
+            fail("CONNECTION CLOSED");
     });
 
     connect(&m_socket, &QLocalSocket::errorOccurred,
@@ -49,10 +46,6 @@ CoreClient::CoreClient(QObject *parent)
             fail(m_socket.errorString());
     });
 }
-
-// ==========================================
-// PROPIEDADES
-// ==========================================
 
 void CoreClient::setStatus(const QString &value)
 {
@@ -90,12 +83,20 @@ void CoreClient::setSystemStatus(const QString &value)
     emit systemInfoChanged();
 }
 
-// ==========================================
-// INICIAR CONEXION CON CORE
-// ==========================================
+void CoreClient::setProjectBusy(bool value)
+{
+    if (m_projectBusy == value)
+        return;
+
+    m_projectBusy = value;
+    emit projectBusyChanged();
+}
 
 void CoreClient::connectToCore()
 {
+    if (m_waiting)
+        return;
+
     setReady(false);
     setVersion("");
     setStatus("CORE / CONNECTING");
@@ -110,10 +111,6 @@ void CoreClient::connectToCore()
     startOperation(Operation::Hello);
 }
 
-// ==========================================
-// SOLICITAR INFORMACION DE HYPRLAND
-// ==========================================
-
 void CoreClient::probeSystem()
 {
     if (!m_ready) {
@@ -121,13 +118,45 @@ void CoreClient::probeSystem()
         return;
     }
 
+    if (m_waiting) {
+        setSystemStatus("SYSTEM / BUSY");
+        return;
+    }
+
     setSystemStatus("SYSTEM / DETECTING");
     startOperation(Operation::Probe);
 }
 
-// ==========================================
-// PREPARAR UNA OPERACION IPC
-// ==========================================
+void CoreClient::forgeRiceProject(const QString &name)
+{
+    const QString cleanName = name.trimmed();
+
+    if (!m_ready) {
+        emit riceForgeFailed(
+            "LazyRixa Core no está disponible."
+        );
+        return;
+    }
+
+    if (m_waiting) {
+        emit riceForgeFailed(
+            "Core está atendiendo otra solicitud."
+        );
+        return;
+    }
+
+    if (cleanName.isEmpty()) {
+        emit riceForgeFailed(
+            "Debes escribir un nombre para el rice."
+        );
+        return;
+    }
+
+    m_projectName = cleanName;
+    setProjectBusy(true);
+
+    startOperation(Operation::CreateProject);
+}
 
 void CoreClient::startOperation(Operation operation)
 {
@@ -156,32 +185,42 @@ void CoreClient::startOperation(Operation operation)
     m_socket.connectToServer(path);
 }
 
-// ==========================================
-// ENVIAR SOLICITUD JSON
-// ==========================================
-
 void CoreClient::sendRequest()
 {
     if (!m_waiting)
         return;
 
-    const bool isHello =
-        m_operation == Operation::Hello;
-
+    QString method;
+    QString id;
     QJsonObject params;
 
-    if (!isHello)
+    switch (m_operation) {
+    case Operation::Hello:
+        method = "core.hello";
+        id = "studio-hello-001";
+        break;
+
+    case Operation::Probe:
+        method = "system.probe";
+        id = "studio-probe-001";
         params.insert("adapter", "hyprland");
+        break;
+
+    case Operation::CreateProject:
+        method = "project.create";
+        id = "studio-project-001";
+        params.insert("name", m_projectName);
+        break;
+
+    case Operation::None:
+        return;
+    }
 
     const QJsonObject request{
         {"type", "request"},
         {"protocol", 1},
-        {"id", isHello
-            ? "studio-hello-001"
-            : "studio-probe-001"},
-        {"method", isHello
-            ? "core.hello"
-            : "system.probe"},
+        {"id", id},
+        {"method", method},
         {"params", params}
     };
 
@@ -201,26 +240,20 @@ void CoreClient::sendRequest()
     QByteArray frame;
     frame.reserve(4 + payload.size());
 
-    // Cabecera de longitud big-endian
     frame.append(char((size >> 24) & 0xFF));
     frame.append(char((size >> 16) & 0xFF));
     frame.append(char((size >> 8) & 0xFF));
     frame.append(char(size & 0xFF));
-
     frame.append(payload);
 
-    if (m_socket.write(frame) < 0) {
+    if (m_socket.write(frame) != frame.size()) {
         fail("WRITE FAILED");
         return;
     }
 
-    if (isHello)
+    if (m_operation == Operation::Hello)
         setStatus("CORE / WAITING FOR HELLO");
 }
-
-// ==========================================
-// LEER RESPUESTA IPC
-// ==========================================
 
 void CoreClient::readIncoming()
 {
@@ -234,7 +267,6 @@ void CoreClient::readIncoming()
         return;
     }
 
-    // Primero recibimos 4 bytes de cabecera.
     if (m_expectedSize == 0) {
         if (m_buffer.size() < 4)
             return;
@@ -284,19 +316,36 @@ void CoreClient::readIncoming()
     processResponse(document.object());
 }
 
-// ==========================================
-// INTERPRETAR RESPUESTA
-// ==========================================
+void CoreClient::completeExchange()
+{
+    m_waiting = false;
+    m_timeout.stop();
+    m_operation = Operation::None;
+
+    m_socket.disconnectFromServer();
+}
 
 void CoreClient::processResponse(
     const QJsonObject &response)
 {
-    const bool isHello =
-        m_operation == Operation::Hello;
+    QString expectedId;
 
-    const QString expectedId = isHello
-        ? "studio-hello-001"
-        : "studio-probe-001";
+    switch (m_operation) {
+    case Operation::Hello:
+        expectedId = "studio-hello-001";
+        break;
+
+    case Operation::Probe:
+        expectedId = "studio-probe-001";
+        break;
+
+    case Operation::CreateProject:
+        expectedId = "studio-project-001";
+        break;
+
+    case Operation::None:
+        return;
+    }
 
     if (response.value("type").toString() != "response" ||
         response.value("protocol").toInt(-1) != 1 ||
@@ -306,20 +355,33 @@ void CoreClient::processResponse(
     }
 
     if (response.contains("error")) {
-        const QString code =
-            response.value("error")
-                .toObject()
-                .value("code")
-                .toString();
+        const QJsonObject error =
+            response.value("error").toObject();
 
-        fail("IPC ERROR / " + code);
+        const QString code =
+            error.value("code").toString();
+
+        const QString message =
+            error.value("message").toString();
+
+        if (m_operation == Operation::CreateProject) {
+            fail(message.isEmpty() ? code : message);
+        } else {
+            fail("IPC ERROR / " + code);
+        }
+
+        return;
+    }
+
+    if (!response.value("result").isObject()) {
+        fail("INVALID RESULT");
         return;
     }
 
     const QJsonObject result =
         response.value("result").toObject();
 
-    if (isHello) {
+    if (m_operation == Operation::Hello) {
         const QString version =
             result.value("version").toString();
 
@@ -331,63 +393,74 @@ void CoreClient::processResponse(
             return;
         }
 
-        m_waiting = false;
-        m_timeout.stop();
-        m_operation = Operation::None;
+        completeExchange();
 
         setVersion(version);
         setReady(true);
         setStatus("CORE / READY v" + version);
 
-        m_socket.disconnectFromServer();
-
-        // Core admite una solicitud por conexión.
-        // Abrimos otra para consultar Hyprland.
         QTimer::singleShot(0, this, [this]() {
-            if (m_ready)
+            if (m_ready && !m_waiting)
                 probeSystem();
         });
 
         return;
     }
 
-    // Resultado de system.probe
-    if (result.value("adapter").toString() != "hyprland" ||
-        result.value("status").toString().isEmpty()) {
-        fail("INVALID PROBE RESULT");
+    if (m_operation == Operation::Probe) {
+        if (result.value("adapter").toString()
+                != "hyprland" ||
+            result.value("status").toString().isEmpty()) {
+            fail("INVALID PROBE RESULT");
+            return;
+        }
+
+        m_hyprlandVersion =
+            result.value("version").toString("—");
+
+        m_configFormat =
+            result.value("config_format")
+                .toString("unknown");
+
+        m_hyprlandActive =
+            result.value("active").toBool(false);
+
+        const QString probeState =
+            result.value("status").toString();
+
+        completeExchange();
+
+        setSystemStatus(
+            probeState == "detected"
+                ? "SYSTEM / DETECTED"
+                : "SYSTEM / " + probeState.toUpper()
+        );
+
+        emit systemInfoChanged();
         return;
     }
 
-    m_hyprlandVersion =
-        result.value("version").toString("—");
+    if (m_operation == Operation::CreateProject) {
+        const QString name =
+            result.value("name").toString();
 
-    m_configFormat =
-        result.value("config_format").toString("unknown");
+        const QString path =
+            result.value("path").toString();
 
-    m_hyprlandActive =
-        result.value("active").toBool(false);
+        if (result.value("status").toString()
+                != "created" ||
+            name != m_projectName ||
+            path.isEmpty()) {
+            fail("INVALID PROJECT RESULT");
+            return;
+        }
 
-    const QString probeState =
-        result.value("status").toString();
+        completeExchange();
+        setProjectBusy(false);
 
-    m_waiting = false;
-    m_timeout.stop();
-    m_operation = Operation::None;
-
-    setSystemStatus(
-        probeState == "detected"
-            ? "SYSTEM / DETECTED"
-            : "SYSTEM / " + probeState.toUpper()
-    );
-
-    emit systemInfoChanged();
-
-    m_socket.disconnectFromServer();
+        emit riceForged(name, path);
+    }
 }
-
-// ==========================================
-// ERRORES IPC
-// ==========================================
 
 void CoreClient::fail(const QString &message)
 {
@@ -399,10 +472,22 @@ void CoreClient::fail(const QString &message)
 
     m_socket.abort();
 
-    if (failedOperation == Operation::Hello) {
+    switch (failedOperation) {
+    case Operation::Hello:
         setReady(false);
         setStatus("CORE / " + message);
-    } else {
+        break;
+
+    case Operation::Probe:
         setSystemStatus("SYSTEM / " + message);
+        break;
+
+    case Operation::CreateProject:
+        setProjectBusy(false);
+        emit riceForgeFailed(message);
+        break;
+
+    case Operation::None:
+        break;
     }
 }

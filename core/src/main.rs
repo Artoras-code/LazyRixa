@@ -1,9 +1,9 @@
 mod adapters;
 mod ipc;
+mod projects;
 mod system;
 
 use adapters::hyprland;
-
 use ipc::protocol::PROTOCOL_VERSION;
 use ipc::server;
 
