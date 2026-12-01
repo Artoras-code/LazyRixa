@@ -14,6 +14,8 @@ Item {
     property bool dirty: root.client.selectedFile.length > 0
                          && codeText.text !== root.client.content
 
+    property bool visualMode: false
+
     property bool confirmDiscardVisible: false
     property string pendingAction: ""
     property string pendingFilename: ""
@@ -113,6 +115,7 @@ Item {
 
         enabled: root.visible
                  && root.dirty
+                 && !root.visualMode
                  && !root.client.busy
                  && !root.confirmDiscardVisible
 
@@ -504,6 +507,52 @@ Item {
 
                 Row {
                     width: parent.width
+                    height: 36
+                    spacing: 10
+
+                    PixelButton {
+                        width: Math.min(116, (parent.width - 10) / 2)
+                        height: 36
+
+                        tokens: root.tokens
+                        label: root.visualMode ? "CODE" : "> CODE"
+
+                        onActivated: {
+                            root.visualMode = false
+                        }
+                    }
+
+                    PixelButton {
+                        width: Math.min(116, (parent.width - 10) / 2)
+                        height: 36
+
+                        tokens: root.tokens
+                        label: root.visualMode ? "> VISUAL" : "VISUAL"
+
+                        onActivated: {
+                            root.visualMode = true
+                        }
+                    }
+
+                    Text {
+                        width: Math.max(0, parent.width - 242)
+                        height: parent.height
+
+                        verticalAlignment: Text.AlignVCenter
+
+                        text: root.visualMode
+                            ? "ISOLATED PREVIEW"
+                            : "SOURCE EDITOR"
+
+                        color: root.tokens.accent
+                        font.family: root.tokens.fontFamily
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+                }
+
+                Row {
+                    width: parent.width
                     height: 40
                     spacing: 10
 
@@ -517,9 +566,13 @@ Item {
                             ? "WORKING..."
                             : "SAVE CHANGES"
 
-                        enabled: root.dirty && !root.client.busy
+                        enabled: root.dirty
+                                 && !root.client.busy
+                                 && !root.visualMode
 
-                        onActivated: root.saveDraft()
+                        onActivated: {
+                            root.saveDraft()
+                        }
                     }
 
                     Text {
@@ -528,9 +581,11 @@ Item {
 
                         verticalAlignment: Text.AlignVCenter
 
-                        text: root.dirty
-                            ? "MODIFIED / UNSAVED"
-                            : "NO PENDING CHANGES"
+                        text: root.visualMode
+                            ? "VISUAL DEMO / NOT SAVED"
+                            : root.dirty
+                                ? "MODIFIED / UNSAVED"
+                                : "NO PENDING CHANGES"
 
                         color: root.dirty
                             ? root.tokens.accent
@@ -554,11 +609,22 @@ Item {
                     elide: Text.ElideRight
                 }
 
+                VisualEditor {
+                    id: visualEditor
+
+                    width: parent.width
+                    height: Math.max(0, parent.height - 166)
+
+                    visible: root.visualMode
+                    tokens: root.tokens
+                }
+
                 Rectangle {
                     id: codeSurface
 
+                    visible: !root.visualMode
                     width: parent.width
-                    height: Math.max(0, parent.height - 120)
+                    height: Math.max(0, parent.height - 166)
 
                     color: root.tokens.background
                     border.color: root.tokens.secondary
@@ -739,7 +805,9 @@ Item {
                     tokens: root.tokens
                     label: "DISCARD"
 
-                    onActivated: root.confirmDiscard()
+                    onActivated: {
+                        root.confirmDiscard()
+                    }
                 }
             }
         }

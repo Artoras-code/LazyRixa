@@ -62,6 +62,16 @@ set_source_files_properties(
 )
 
 set_source_files_properties(
+    qml/Components/PreviewCanvas.qml
+    PROPERTIES QT_RESOURCE_ALIAS PreviewCanvas.qml
+)
+
+set_source_files_properties(
+    qml/Components/PropertyInspector.qml
+    PROPERTIES QT_RESOURCE_ALIAS PropertyInspector.qml
+)
+
+set_source_files_properties(
     qml/Pages/WelcomePage.qml
     PROPERTIES QT_RESOURCE_ALIAS WelcomePage.qml
 )
@@ -76,6 +86,11 @@ set_source_files_properties(
     PROPERTIES QT_RESOURCE_ALIAS RiceWorkspace.qml
 )
 
+set_source_files_properties(
+    qml/Pages/VisualEditor.qml
+    PROPERTIES QT_RESOURCE_ALIAS VisualEditor.qml
+)
+
 qt_add_qml_module(lazyrixa-studio
     URI LazyRixa
     VERSION 1.0
@@ -88,9 +103,12 @@ qt_add_qml_module(lazyrixa-studio
         qml/Components/AsciiHeader.qml
         qml/Components/SystemInfo.qml
         qml/Components/CreateRiceDialog.qml
+        qml/Components/PreviewCanvas.qml
+        qml/Components/PropertyInspector.qml
         qml/Pages/WelcomePage.qml
         qml/Pages/MyRicesPage.qml
         qml/Pages/RiceWorkspace.qml
+        qml/Pages/VisualEditor.qml
 )
 
 target_link_libraries(lazyrixa-studio
