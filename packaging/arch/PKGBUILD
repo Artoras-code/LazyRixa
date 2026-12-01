@@ -1,12 +1,12 @@
 
 pkgname=lazyrixa
 pkgver=0.1.0.alpha1
-pkgrel=2
+pkgrel=3
 
 pkgdesc="A modular Linux desktop rice creation and editing studio"
 
 arch=('x86_64')
-license=('LicenseRef-Unspecified')
+license=('GPL-3.0-or-later')
 
 depends=(
     'glibc'
@@ -80,6 +80,7 @@ check() {
     bash -n scripts/lazyrixa
 }
 
+
 package() {
     cd "$srcdir/lazyrixa-$pkgver"
 
@@ -98,4 +99,12 @@ package() {
     install -Dm644 \
         packaging/arch/org.lazyrixa.Studio.desktop \
         "$pkgdir/usr/share/applications/org.lazyrixa.Studio.desktop"
+
+    install -Dm644 \
+        LICENSE \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    install -Dm644 \
+        LICENSE-NOTICE \
+        "$pkgdir/usr/share/licenses/$pkgname/LICENSE-NOTICE"
 }
