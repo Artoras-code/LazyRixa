@@ -171,6 +171,8 @@ fn awaken_rice_from(vault: &Path, id: &str) -> Result<Value, CatalogueIssue> {
 }
 
 pub(super) fn pin_rice_shelf(id: &str) -> Result<(File, PathBuf), CatalogueIssue> {
+    validate_rice_id(id)?;
+
     let (vault, vault_path) =
         manager::open_project_vault(false).map_err(|_| CatalogueIssue::Storage)?;
 
@@ -184,6 +186,8 @@ pub fn unearth_rices() -> Result<Value, CatalogueIssue> {
 }
 
 pub fn awaken_rice(id: &str) -> Result<Value, CatalogueIssue> {
+    validate_rice_id(id)?;
+
     let vault = projects_directory().map_err(|_| CatalogueIssue::Storage)?;
     awaken_rice_from(&vault, id)
 }
@@ -201,10 +205,14 @@ mod tests {
             "lazyrixa-catalog-{}-{sequence}",
             std::process::id()
         ));
+
         fs::create_dir(&vault).unwrap();
+
         let project = vault.join("rice-demo");
+
         fs::create_dir(&project).unwrap();
         fs::create_dir(project.join("rice")).unwrap();
+
         fs::write(
             project.join("project.json"),
             serde_json::to_vec(&json!({
@@ -217,6 +225,7 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+
         vault
     }
 
@@ -224,8 +233,10 @@ mod tests {
     fn surveys_existing_rices() {
         let vault = forge_test_vault();
         let result = survey_rice_vault(&vault).unwrap();
+
         assert_eq!(result["count"], 1);
         assert_eq!(result["projects"][0]["id"], "rice-demo");
+
         fs::remove_dir_all(vault).unwrap();
     }
 
@@ -233,31 +244,51 @@ mod tests {
     fn awakens_saved_rice() {
         let vault = forge_test_vault();
         let result = awaken_rice_from(&vault, "rice-demo").unwrap();
+
         assert_eq!(result["status"], "opened");
         assert_eq!(result["name"], "Rice Demo");
+
         fs::remove_dir_all(vault).unwrap();
     }
 
     #[test]
     fn rejects_unsafe_rice_ids() {
         assert_eq!(validate_rice_id("../hypr"), Err(CatalogueIssue::InvalidId));
+
         assert_eq!(
             validate_rice_id("Rice Demo"),
             Err(CatalogueIssue::InvalidId)
         );
+
         assert!(validate_rice_id("rice-demo").is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_id_before_opening_vault() {
+        assert_eq!(awaken_rice("../hypr"), Err(CatalogueIssue::InvalidId));
+    }
+
+    #[test]
+    fn rejects_invalid_id_before_accessing_shelf() {
+        assert!(matches!(
+            pin_rice_shelf("../hypr"),
+            Err(CatalogueIssue::InvalidId)
+        ));
     }
 
     #[test]
     fn rejects_symlinked_manifest() {
         let vault = forge_test_vault();
         let manifest = vault.join("rice-demo/project.json");
+
         fs::remove_file(&manifest).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", &manifest).unwrap();
+
         assert_eq!(
             inspect_rice_vault(&vault, "rice-demo"),
             Err(CatalogueIssue::Corrupt)
         );
+
         fs::remove_dir_all(vault).unwrap();
     }
 
@@ -265,12 +296,15 @@ mod tests {
     fn rejects_symlinked_rice_directory() {
         let vault = forge_test_vault();
         let rice = vault.join("rice-demo/rice");
+
         fs::remove_dir(&rice).unwrap();
         std::os::unix::fs::symlink("/tmp", &rice).unwrap();
+
         assert_eq!(
             inspect_rice_vault(&vault, "rice-demo"),
             Err(CatalogueIssue::Corrupt)
         );
+
         fs::remove_dir_all(vault).unwrap();
     }
 }
