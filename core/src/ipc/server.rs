@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 const MAX_CLIENTS: usize = 8;
 const READ_DEADLINE_SECONDS: u64 = 5;
 const WRITE_DEADLINE_SECONDS: u64 = 5;
-const O_NOFOLLOW_LINUX: i32 = 0o400000;
 
 struct ClientPermit {
     active: Arc<AtomicUsize>,
@@ -78,7 +77,7 @@ fn claim_core_lease(directory: &Path) -> io::Result<File> {
         .write(true)
         .create(true)
         .mode(0o600)
-        .custom_flags(O_NOFOLLOW_LINUX)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(lock_path)?;
 
     if !lock.metadata()?.is_file() {
