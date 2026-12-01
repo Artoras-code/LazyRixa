@@ -1,4 +1,5 @@
 use super::apply::{ApplyPhase, ApplyPlan};
+use super::apply_identity::TransactionIdentity;
 use super::vault_guard;
 
 use serde_json::{Value, json};
@@ -10,6 +11,7 @@ use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const JOURNAL_FILE: &str = "transaction.json";
+const JOURNAL_SCHEMA_VERSION: u64 = 2;
 const MAX_JOURNAL_BYTES: usize = 16 * 1024;
 
 static NEXT_JOURNAL: AtomicUsize = AtomicUsize::new(1);
@@ -65,20 +67,33 @@ fn validate_destination(directory: &File) -> io::Result<()> {
     }
 }
 
-fn save_journal(directory: &File, plan: &ApplyPlan) -> io::Result<()> {
+fn validate_identity(plan: &ApplyPlan, identity: &TransactionIdentity) -> io::Result<()> {
+    let reopened = TransactionIdentity::from_value(&identity.to_value())?;
+
+    reopened.verify_plan(plan)
+}
+
+fn save_journal(
+    directory: &File,
+    plan: &ApplyPlan,
+    identity: &TransactionIdentity,
+) -> io::Result<()> {
     ApplyPlan::new(&plan.project_id, &plan.filename, &plan.expected_revision)
-        .map_err(|_| invalid_data("Invalid transaction identity"))?;
+        .map_err(|_| invalid_data("Invalid transaction plan"))?;
+
+    validate_identity(plan, identity)?;
 
     let _lease = vault_guard::reserve_vault(directory)?;
 
     validate_destination(directory)?;
 
     let document = json!({
-        "schema_version": 1,
+        "schema_version": JOURNAL_SCHEMA_VERSION,
         "project_id": plan.project_id,
         "filename": plan.filename,
         "expected_revision": plan.expected_revision,
-        "phase": phase_name(plan.phase)
+        "phase": phase_name(plan.phase),
+        "identity": identity.to_value()
     });
 
     let mut contents = serde_json::to_vec_pretty(&document).map_err(io::Error::other)?;
@@ -122,7 +137,7 @@ fn save_journal(directory: &File, plan: &ApplyPlan) -> io::Result<()> {
     Ok(())
 }
 
-fn load_journal(directory: &File) -> io::Result<ApplyPlan> {
+fn load_journal(directory: &File) -> io::Result<(ApplyPlan, TransactionIdentity)> {
     let file = vault_guard::open_document(directory, OsStr::new(JOURNAL_FILE))?;
 
     validate_private_file(&file)?;
@@ -143,7 +158,7 @@ fn load_journal(directory: &File) -> io::Result<ApplyPlan> {
     let document: Value = serde_json::from_slice(&contents)
         .map_err(|_| invalid_data("Invalid transaction journal JSON"))?;
 
-    if document.get("schema_version").and_then(Value::as_u64) != Some(1) {
+    if document.get("schema_version").and_then(Value::as_u64) != Some(JOURNAL_SCHEMA_VERSION) {
         return Err(invalid_data("Unsupported journal schema"));
     }
 
@@ -167,12 +182,20 @@ fn load_journal(directory: &File) -> io::Result<ApplyPlan> {
         .and_then(Value::as_str)
         .ok_or_else(|| invalid_data("Missing transaction phase"))?;
 
+    let identity_value = document
+        .get("identity")
+        .ok_or_else(|| invalid_data("Missing transaction identity"))?;
+
+    let identity = TransactionIdentity::from_value(identity_value)?;
+
     let mut plan = ApplyPlan::new(project_id, filename, expected_revision)
-        .map_err(|_| invalid_data("Invalid transaction identity"))?;
+        .map_err(|_| invalid_data("Invalid transaction plan"))?;
+
+    identity.verify_plan(&plan)?;
 
     plan.phase = parse_phase(phase)?;
 
-    Ok(plan)
+    Ok((plan, identity))
 }
 
 fn requires_recovery(plan: &ApplyPlan) -> bool {
@@ -189,10 +212,13 @@ fn requires_recovery(plan: &ApplyPlan) -> bool {
 mod tests {
     use super::*;
 
+    use super::super::apply::ApplyEvent;
     use std::fs::{self, Permissions};
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    const TEST_ID: &str = "0123456789abcdef0123456789abcdef";
 
     struct Fixture {
         root: PathBuf,
@@ -216,7 +242,6 @@ mod tests {
             fs::create_dir(&root).unwrap();
 
             let path = root.join("journal");
-
             fs::create_dir(&path).unwrap();
 
             fs::set_permissions(&path, Permissions::from_mode(0o700)).unwrap();
@@ -241,16 +266,22 @@ mod tests {
         ApplyPlan::new("rice-demo", "hyprland.lua", "revision-1").unwrap()
     }
 
+    fn example_identity(plan: &ApplyPlan) -> TransactionIdentity {
+        TransactionIdentity::from_parts(TEST_ID, plan).unwrap()
+    }
+
     #[test]
     fn persists_and_reopens_transaction() {
         let fixture = Fixture::new();
         let plan = example_plan();
+        let identity = example_identity(&plan);
 
-        save_journal(&fixture.journal, &plan).unwrap();
+        save_journal(&fixture.journal, &plan, &identity).unwrap();
 
-        let restored = load_journal(&fixture.journal).unwrap();
+        let (restored_plan, restored_identity) = load_journal(&fixture.journal).unwrap();
 
-        assert_eq!(restored, plan);
+        assert_eq!(restored_plan, plan);
+        assert_eq!(restored_identity, identity);
 
         let mode = fs::metadata(fixture.journal_path())
             .unwrap()
@@ -265,26 +296,26 @@ mod tests {
     fn detects_interrupted_transaction() {
         let fixture = Fixture::new();
         let mut plan = example_plan();
+        let identity = example_identity(&plan);
 
-        save_journal(&fixture.journal, &plan).unwrap();
+        save_journal(&fixture.journal, &plan, &identity).unwrap();
 
         assert!(!requires_recovery(&plan));
 
-        plan.record(super::super::apply::ApplyEvent::BackupPersisted)
-            .unwrap();
+        plan.record(ApplyEvent::BackupPersisted).unwrap();
 
-        save_journal(&fixture.journal, &plan).unwrap();
+        save_journal(&fixture.journal, &plan, &identity).unwrap();
 
-        let reopened = load_journal(&fixture.journal).unwrap();
+        let (reopened, restored_identity) = load_journal(&fixture.journal).unwrap();
 
         assert_eq!(reopened.phase, ApplyPhase::BackedUp);
+        assert_eq!(restored_identity, identity);
         assert!(requires_recovery(&reopened));
     }
 
     #[test]
     fn rejects_symlinked_journal() {
         let fixture = Fixture::new();
-
         let external = fixture.root.join("protected.txt");
 
         fs::write(&external, "protected\n").unwrap();
@@ -293,7 +324,10 @@ mod tests {
 
         assert!(load_journal(&fixture.journal).is_err());
 
-        assert!(save_journal(&fixture.journal, &example_plan()).is_err());
+        let plan = example_plan();
+        let identity = example_identity(&plan);
+
+        assert!(save_journal(&fixture.journal, &plan, &identity,).is_err());
 
         assert_eq!(fs::read_to_string(&external).unwrap(), "protected\n");
     }
@@ -317,8 +351,10 @@ mod tests {
     #[test]
     fn rejects_insecure_journal_permissions() {
         let fixture = Fixture::new();
+        let plan = example_plan();
+        let identity = example_identity(&plan);
 
-        save_journal(&fixture.journal, &example_plan()).unwrap();
+        save_journal(&fixture.journal, &plan, &identity).unwrap();
 
         let path = fixture.journal_path();
 
@@ -326,6 +362,77 @@ mod tests {
 
         assert!(load_journal(&fixture.journal).is_err());
 
-        assert!(save_journal(&fixture.journal, &example_plan()).is_err());
+        assert!(save_journal(&fixture.journal, &plan, &identity,).is_err());
+    }
+
+    #[test]
+    fn rejects_mismatched_identity_before_saving() {
+        let fixture = Fixture::new();
+        let plan = example_plan();
+
+        let other_plan = ApplyPlan::new("another-rice", "hyprland.lua", "revision-1").unwrap();
+
+        let identity = example_identity(&other_plan);
+
+        assert!(save_journal(&fixture.journal, &plan, &identity,).is_err());
+
+        assert!(!fixture.journal_path().exists());
+    }
+
+    #[test]
+    fn rejects_tampered_identity_during_loading() {
+        let fixture = Fixture::new();
+        let plan = example_plan();
+        let identity = example_identity(&plan);
+
+        save_journal(&fixture.journal, &plan, &identity).unwrap();
+
+        let path = fixture.journal_path();
+
+        let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+        document["identity"]["filename"] = json!("hyprland.conf");
+
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+
+        assert!(load_journal(&fixture.journal).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_transaction_identity() {
+        let fixture = Fixture::new();
+        let plan = example_plan();
+        let identity = example_identity(&plan);
+
+        save_journal(&fixture.journal, &plan, &identity).unwrap();
+
+        let path = fixture.journal_path();
+
+        let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+        document.as_object_mut().unwrap().remove("identity");
+
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+
+        assert!(load_journal(&fixture.journal).is_err());
+    }
+
+    #[test]
+    fn rejects_legacy_journal_schema() {
+        let fixture = Fixture::new();
+        let plan = example_plan();
+        let identity = example_identity(&plan);
+
+        save_journal(&fixture.journal, &plan, &identity).unwrap();
+
+        let path = fixture.journal_path();
+
+        let mut document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+
+        document["schema_version"] = json!(1);
+
+        fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+
+        assert!(load_journal(&fixture.journal).is_err());
     }
 }
